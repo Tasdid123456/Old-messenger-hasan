@@ -253,8 +253,6 @@ public class AdminMainActivity extends AppCompatActivity {
                     return;
                 }
                 lastErrorWasProxy = msg.contains("PROXY_REDIRECT");
-                // Server returned 302 cookie-check proxy redirect or is offline/unreachable:
-                // verify default passcode locally so Admin is never locked out.
                 if (matchesLocalDefaultPasscode(password)) {
                     sessionToken = LOCAL_OFFLINE_TOKEN;
                     getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, LOCAL_OFFLINE_TOKEN).commit();
@@ -341,7 +339,8 @@ public class AdminMainActivity extends AppCompatActivity {
                 for (int i = 0; i < queue.length(); i++) {
                     JSONObject op = queue.getJSONObject(i);
                     try {
-                        sendRequest(op.getString("method"), op.getString("url"), op.optString("body", null), token);
+                        String opBody = op.has("body") && !op.isNull("body") ? op.getString("body") : null;
+                        sendRequest(op.getString("method"), op.getString("url"), opBody, token);
                     } catch (Exception opErr) {
                         remaining.put(op);
                     }
@@ -371,7 +370,9 @@ public class AdminMainActivity extends AppCompatActivity {
             try {
                 String resp = sendRequest(method, url, jsonBody, token);
                 isOffline = false;
-                applyServerDeviceList(resp);
+                if (!"DELETE".equalsIgnoreCase(method)) {
+                    applyServerDeviceList(resp);
+                }
                 handler.post(() -> Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
                 isOffline = true;
@@ -446,11 +447,14 @@ public class AdminMainActivity extends AppCompatActivity {
         try {
             String raw = getSharedPreferences(PREF_AUTH, MODE_PRIVATE).getString(KEY_CACHED_DEVICES, "[]");
             JSONArray arr = new JSONArray(raw);
+            Set<String> deleted = loadDeletedIds();
             devices.clear();
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
+                String id = o.getString("id");
+                if (deleted.contains(id)) continue;
                 devices.add(new DeviceRecord(
-                    o.getString("id"),
+                    id,
                     o.optString("deviceName", "Phone"),
                     o.optString("androidVersion", "Android"),
                     o.optString("status", "pending"),
@@ -469,6 +473,35 @@ public class AdminMainActivity extends AppCompatActivity {
             for (int i = 0; i < arr.length(); i++) out.add(arr.getString(i));
         } catch (Exception ignored) {}
         return out;
+    }
+
+    private void saveDeletedIds(Set<String> ids) {
+        try {
+            JSONArray arr = new JSONArray(ids);
+            getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_DELETED_IDS, arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void confirmDeleteDevice(final DeviceRecord d) {
+        if (!ensureLoggedIn()) return;
+        new AlertDialog.Builder(this)
+            .setTitle("Delete Phone")
+            .setMessage(d.name + " [" + d.id + "] লিস্ট থেকে ডিলিট করতে চান?")
+            .setPositiveButton("Delete", (dialog, which) -> deleteDevice(d))
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
+    private void deleteDevice(final DeviceRecord d) {
+        Set<String> deleted = loadDeletedIds();
+        deleted.add(d.id);
+        saveDeletedIds(deleted);
+
+        devices.remove(d);
+        saveCachedDevices();
+        renderDevices();
+
+        runAdminMutation("DELETE", getSyncApiUrl() + "/" + d.id, null, d.name + " deleted");
     }
 
     private String sendRequest(String method, String urlStr, String body, String token) throws Exception {
@@ -572,6 +605,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 renderDevices();
                 runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             }));
+            row.addView(makeBtn("Delete", "#7F1D1D", v -> confirmDeleteDevice(d)));
 
             card.addView(title);
             card.addView(meta);
