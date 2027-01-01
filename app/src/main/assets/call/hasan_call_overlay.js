@@ -1,9 +1,9 @@
 (function () {
   if (window.__HASAN_CALL_OVERLAY_INIT__) return;
-  window.__HASAN_CALL_OVERLAY_INIT__ = true;
 
-  // 1. Mobile-safe viewport enforcement (allows natural pinch/scroll on Desktop-UA Messenger chat list)
+  // 1. Mobile-safe viewport enforcement (safe at document_start when document.head may be null)
   function ensureViewport() {
+    if (!document.head) return;
     let meta = document.querySelector('meta[name="viewport"]');
     if (!meta) {
       meta = document.createElement('meta');
@@ -526,6 +526,7 @@
   }
 
   function harvestAvatars() {
+    if (!document.body) return;
     document.querySelectorAll('img').forEach((img) => {
       if (img.closest('#hm-call-overlay') || img.closest('#hm-top-dots-btn') || img.closest('#hm-mini-bar')) return;
       let src = getHighestResImgUrl(img);
@@ -557,31 +558,33 @@
   }
 
   function injectStyles() {
-    if (document.getElementById('hm-call-styles')) return;
+    if (!document.head || document.getElementById('hm-call-styles')) return;
 
     const style = document.createElement('style');
     style.id = 'hm-call-styles';
     style.textContent = `
       #hm-top-dots-btn {
         position: fixed;
-        top: 12px;
-        right: 12px;
-        width: 42px;
-        height: 42px;
+        top: 10px;
+        right: 10px;
+        width: 46px;
+        height: 46px;
         border-radius: 50%;
-        background: rgba(15, 23, 42, 0.85);
-        border: 1px solid rgba(40, 199, 111, 0.45);
+        background: #16a34a;
+        border: 2px solid #bbf7d0;
         color: #ffffff;
         display: none;
         align-items: center;
         justify-content: center;
         z-index: 2147483647;
         cursor: pointer;
-        box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+        box-shadow: 0 4px 16px rgba(22, 163, 74, 0.55);
       }
       #hm-top-dots-btn.hm-active {
-        background: #28c76f;
-        color: #06140c;
+        background: #22c55e;
+        border-color: #ffffff;
+        color: #052e16;
+        box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.45), 0 4px 18px rgba(0, 0, 0, 0.65);
       }
       #hm-mini-bar {
         position: fixed;
@@ -898,7 +901,7 @@
   }
 
   function createOverlayElements() {
-    if (document.getElementById('hm-top-dots-btn')) return;
+    if (!document.body || document.getElementById('hm-top-dots-btn')) return;
 
     const btn = document.createElement('button');
     btn.id = 'hm-top-dots-btn';
@@ -1122,16 +1125,24 @@
     if (findRealButton(['leave call', 'end call', 'hang up'], ['participant', 'notification', 'chat', 'conversation'])) {
       return true;
     }
-    // Only treat media + mute as an active call when media has a live WebRTC srcObject
-    // AND the mute button is explicitly a microphone button (not notification/chat mute).
+    // Only treat media + call controls as an active call when media has a live WebRTC srcObject
+    // AND the control is explicitly an in-call button (not notification/chat mute).
     const liveWebRtcVideos = Array.from(document.querySelectorAll('video:not(.hm-tile-video)')).some((v) => Boolean(v.srcObject));
     const liveWebRtcAudio = Array.from(document.querySelectorAll('audio')).some((a) => Boolean(a.srcObject));
     if (liveWebRtcVideos || liveWebRtcAudio) {
-      const hasInCallMic = findRealButton(
-        ['mute microphone', 'unmute microphone', 'turn off microphone', 'turn on microphone', 'mute mic', 'unmute mic'],
+      const hasInCallControl = findRealButton(
+        [
+          'mute microphone', 'unmute microphone',
+          'turn off microphone', 'turn on microphone',
+          'mute mic', 'unmute mic',
+          'turn off camera', 'turn on camera',
+          'turn off video', 'turn on video',
+          'share screen', 'stop sharing',
+          'raise hand', 'lower hand'
+        ],
         ['notification', 'conversation', 'chat', 'voice clip', 'send a voice', 'participant', 'story', 'reel']
       );
-      if (hasInCallMic) return true;
+      if (hasInCallControl) return true;
     }
     return false;
   }
@@ -1287,6 +1298,7 @@
     const callDialog = document.querySelector('[role="dialog"]');
     const rootScope = callDialog && callDialog.querySelector('video, [aria-label*="call" i], [aria-label*="mute" i]')
       ? callDialog : document.querySelector('[role="main"]') || document.body;
+    if (!rootScope) return participants;
 
     // Scan ALL tiles without any hidden limit (supports 50+ simultaneous participants scrolling vertically!)
     // Do NOT drop virtualized/off-screen [role="gridcell"] or [role="listitem"] tiles even if rect is 0px!
@@ -1319,10 +1331,13 @@
 
       const imgUrl = getBestTileImage(tile);
       const vidInfo = getActiveVideoFromTile(tile);
-      if (!imgUrl && !vidInfo.stream) return;
+      const cleanCandidateName = normalizeName(name);
+      const hasValidTileName = !isGenericName(cleanCandidateName) && cleanCandidateName.length >= 2;
+      // Keep explicit call tiles even when a muted member uses Messenger's default grey SVG silhouette (no <img>)
+      if (!imgUrl && !vidInfo.stream && !(isExplicitTile && hasValidTileName)) return;
 
       processedTiles.push(tile);
-      const isMuted = lower.includes('muted') || Boolean(tile.querySelector('[aria-label*="muted" i], [data-icon="mic-off"]'));
+      const isMuted = lower.includes('muted') || Boolean(tile.querySelector('[aria-label*="muted" i], [aria-label*="mic off" i], [aria-label*="microphone off" i], [data-icon="mic-off"]'));
       const isSpeaking = lower.includes('speaking') || lower.includes('talking');
       addParticipant(name, imgUrl, isMuted, isSpeaking, tile, vidInfo.stream, vidInfo.mirrored, vidInfo.isScreen);
     });
@@ -1506,9 +1521,13 @@
     const overlay = document.getElementById('hm-call-overlay');
     const singleBg = document.getElementById('hm-call-single-bg');
     if (overlay) overlay.classList.toggle('hm-single-mode', isSingleMode);
-    if (isSingleMode && singleBg && list[0] && list[0].avatar) {
-      const info = buildHighResUrlInfo(list[0].avatar);
-      singleBg.style.backgroundImage = 'url("' + info.primary.replace(/"/g, '%22') + '")';
+    if (isSingleMode && singleBg) {
+      if (list[0] && list[0].avatar) {
+        const info = buildHighResUrlInfo(list[0].avatar);
+        singleBg.style.backgroundImage = 'url("' + info.primary.replace(/"/g, '%22') + '")';
+      } else {
+        singleBg.style.backgroundImage = 'none';
+      }
     }
 
     const grid = document.getElementById('hm-grid');
@@ -1588,42 +1607,60 @@
 
   window.__hmToggleOverlay = toggleOverlay;
 
-  function tick() {
-    injectStyles();
-    createOverlayElements();
-    installBackgroundCallGuard();
-    captureActiveThreadGroupMeta();
-    harvestAvatars();
-
-    const inCall = isInCall();
-    const btn = document.getElementById('hm-top-dots-btn');
-    const miniBar = document.getElementById('hm-mini-bar');
-    if (btn) btn.style.display = inCall ? 'flex' : 'none';
-
-    if (inCall) {
-      ensureMediaPlaying();
-      activateMediaSession();
-      // AUTO-OPEN immediately on entering a call (NO extra button press needed!)
-      if (!autoOpenedForCurrentCall && !userManuallyMinimized && !overlayActive) {
-        autoOpenedForCurrentCall = true;
-        toggleOverlay(true);
-      }
-      if (minimizedMode && miniBar) miniBar.style.display = 'flex';
-    } else {
-      autoOpenedForCurrentCall = false;
-      userManuallyMinimized = false;
-      if (memberOrderMap.size > 0) { memberOrderMap.clear(); nextMemberSerial = 1; }
-      if (minimizedMode) { minimizedMode = false; if (miniBar) miniBar.style.display = 'none'; }
-      if (overlayActive) toggleOverlay(false);
-    }
-
-    if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
+  let observer = null;
+  function ensureObserver() {
+    if (observer || !document.body || typeof MutationObserver === 'undefined') return;
+    observer = new MutationObserver((mutations) => {
+      const hasExt = mutations.some((m) => !(m.target && m.target.closest && (m.target.closest('#hm-call-overlay') || m.target.closest('#hm-top-dots-btn') || m.target.closest('#hm-mini-bar'))));
+      if (hasExt) scheduleRender();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
-  setInterval(tick, 700);
-  const observer = new MutationObserver((mutations) => {
-    const hasExt = mutations.some((m) => !(m.target && m.target.closest && (m.target.closest('#hm-call-overlay') || m.target.closest('#hm-top-dots-btn') || m.target.closest('#hm-mini-bar'))));
-    if (hasExt) scheduleRender();
-  });
-  if (document.body) observer.observe(document.body, { childList: true, subtree: true });
+  function tick() {
+    try {
+      ensureViewport();
+      injectStyles();
+      createOverlayElements();
+      ensureObserver();
+      installBackgroundCallGuard();
+      captureActiveThreadGroupMeta();
+      harvestAvatars();
+    } catch (e) {}
+
+    try {
+      const inCall = isInCall();
+      const btn = document.getElementById('hm-top-dots-btn');
+      const miniBar = document.getElementById('hm-mini-bar');
+      if (btn) btn.style.display = inCall ? 'flex' : 'none';
+
+      if (inCall) {
+        ensureMediaPlaying();
+        activateMediaSession();
+        // AUTO-OPEN immediately on entering a call (NO extra button press needed!)
+        if (!autoOpenedForCurrentCall && !userManuallyMinimized && !overlayActive) {
+          autoOpenedForCurrentCall = true;
+          toggleOverlay(true);
+        }
+        if (minimizedMode && miniBar) miniBar.style.display = 'flex';
+      } else {
+        autoOpenedForCurrentCall = false;
+        userManuallyMinimized = false;
+        if (memberOrderMap.size > 0) { memberOrderMap.clear(); nextMemberSerial = 1; }
+        if (minimizedMode) { minimizedMode = false; if (miniBar) miniBar.style.display = 'none'; }
+        if (overlayActive) toggleOverlay(false);
+      }
+
+      if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
+    } catch (e) {}
+  }
+
+  window.__HASAN_CALL_OVERLAY_INIT__ = true;
+  if (!window.__HASAN_CALL_OVERLAY_INTERVAL__) {
+    window.__HASAN_CALL_OVERLAY_INTERVAL__ = setInterval(tick, 700);
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', tick, { once: true });
+  }
+  tick();
 })();
