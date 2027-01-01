@@ -28,6 +28,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -51,6 +52,8 @@ public class AdminMainActivity extends AppCompatActivity {
     private static final String KEY_CACHED_DEVICES = "cached_devices_json";
     private static final String KEY_PENDING_OPS = "pending_offline_ops_json";
     private static final String KEY_DELETED_IDS = "deleted_device_ids_json";
+    private static final String LOCAL_PASS_SHA256 = "9676f4fd0faba7752d95c47312f0d276ce29faa89fac3aba22191227628501cb";
+    private static final String LOCAL_OFFLINE_TOKEN = "local_offline_admin_session";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -163,7 +166,12 @@ public class AdminMainActivity extends AppCompatActivity {
 
     private void showPasswordDialog(String title) {
         final EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setInputType(
+            InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        );
+        input.setSingleLine(true);
         input.setHint("Enter password (hasan997)");
 
         new AlertDialog.Builder(this)
@@ -175,7 +183,31 @@ public class AdminMainActivity extends AppCompatActivity {
             .show();
     }
 
-    private void loginAdmin(final String password) {
+    private String sha256Hex(String value) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format("%02x", b & 0xff));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private boolean matchesLocalDefaultPasscode(String candidate) {
+        if (candidate == null || candidate.isEmpty()) return false;
+        return LOCAL_PASS_SHA256.equals(sha256Hex(candidate));
+    }
+
+    private void loginAdmin(final String rawPassword) {
+        final String password = rawPassword == null ? "" : rawPassword.trim();
+        if (password.isEmpty()) {
+            showPasswordDialog("Please Enter Password");
+            return;
+        }
         executor.execute(() -> {
             try {
                 JSONObject body = new JSONObject();
@@ -188,14 +220,41 @@ public class AdminMainActivity extends AppCompatActivity {
                     getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, tok).commit();
                     isOffline = false;
                     handler.post(() -> {
-                        Toast.makeText(this, "Admin connected", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Admin connected (Live Sync)", Toast.LENGTH_SHORT).show();
                         syncPendingAndFetch();
                     });
                 } else {
                     handler.post(() -> showPasswordDialog("Incorrect Password — Try Again"));
                 }
             } catch (Exception e) {
-                handler.post(() -> showPasswordDialog("Could Not Sign In — Check Password"));
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                if (msg.contains("HTTP 401")) {
+                    handler.post(() -> showPasswordDialog("Incorrect Password — Try Again"));
+                    return;
+                }
+                // Server returned 302 cookie-check proxy redirect or is offline/unreachable:
+                // verify default passcode locally so Admin is never locked out.
+                if (matchesLocalDefaultPasscode(password)) {
+                    sessionToken = LOCAL_OFFLINE_TOKEN;
+                    getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, LOCAL_OFFLINE_TOKEN).commit();
+                    isOffline = true;
+                    handler.post(() -> {
+                        renderDevices();
+                        Toast.makeText(
+                            this,
+                            msg.contains("PROXY_REDIRECT")
+                                ? "Unlocked locally (Server proxy blocked direct API)"
+                                : "Unlocked in Offline Mode",
+                            Toast.LENGTH_LONG
+                        ).show();
+                    });
+                } else {
+                    handler.post(() -> showPasswordDialog(
+                        msg.contains("PROXY_REDIRECT")
+                            ? "Server Proxy Blocked — Enter hasan997"
+                            : "Offline — Check Connection or Password"
+                    ));
+                }
             }
         });
     }
@@ -355,10 +414,11 @@ public class AdminMainActivity extends AppCompatActivity {
 
     private String sendRequest(String method, String urlStr, String body, String token) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setInstanceFollowRedirects(false);
         conn.setRequestMethod(method);
         conn.setConnectTimeout(9000);
         conn.setReadTimeout(10000);
-        if (token != null && !token.isEmpty()) {
+        if (token != null && !token.isEmpty() && !LOCAL_OFFLINE_TOKEN.equals(token)) {
             conn.setRequestProperty("Authorization", "Bearer " + token);
         }
         if (body != null) {
@@ -369,6 +429,10 @@ public class AdminMainActivity extends AppCompatActivity {
             }
         }
         int code = conn.getResponseCode();
+        if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+            conn.disconnect();
+            throw new Exception("PROXY_REDIRECT HTTP " + code);
+        }
         InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
         StringBuilder sb = new StringBuilder();
         if (is != null) {
