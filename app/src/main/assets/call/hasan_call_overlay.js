@@ -37,6 +37,12 @@
   let detectedGroupName = '';
   let detectedGroupAvatarKey = '';
   const detectedGroupAvatarKeys = new Set();
+  let lastObservedPath = '';
+  let lastChatListUrl = '';
+  let callEndCooldownUntil = 0;
+  let wasInCall = false;
+  let returningToChatList = false;
+  let clickedGroupNameLockUntil = 0;
 
   const ALL_EMOJIS = [
     '❤️','😂','😮','😢','😡','👍','🔥','👏','🎉','😍','🙏','💯','🤩','🥳','😭','🤣',
@@ -56,6 +62,130 @@
     toastTimer = setTimeout(() => {
       el.classList.remove('hm-show');
     }, 2200);
+  }
+
+  function isChatListUrl(urlStr) {
+    try {
+      const u = new URL(urlStr || location.href);
+      const host = u.hostname.toLowerCase();
+      const path = u.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+      if (path.includes('/groupcall') || path.includes('/call') || path.includes('/rtc')) return false;
+      if (host.includes('messenger.com')) {
+        return path === '/' || path === '/t' || path === '/requests' || path === '/archive' || path === '/marketplace';
+      }
+      if (host.includes('facebook.com')) {
+        return path === '/messages' || path === '/messages/t' || path === '/messages/requests' || path === '/messages/archived';
+      }
+      return path === '/' || path === '/messages';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function getCanonicalChatListUrl() {
+    const host = (location.hostname || '').toLowerCase();
+    if (lastChatListUrl && isChatListUrl(lastChatListUrl)) {
+      return lastChatListUrl;
+    }
+    if (host.includes('facebook.com')) {
+      return location.origin + '/messages/';
+    }
+    return location.origin + '/';
+  }
+
+  function recordChatListLocation() {
+    if (!isInCall() && isChatListUrl(location.href)) {
+      lastChatListUrl = location.href;
+    }
+  }
+
+  function clickChatListBackTrigger() {
+    const selectors = [
+      'a[href="/"]',
+      'a[href="/messages/"]',
+      'a[href="/messages"]',
+      'a[href="https://www.messenger.com/"]',
+      'a[href="https://m.facebook.com/messages/"]',
+      'a[href="https://www.facebook.com/messages/"]'
+    ];
+    for (const sel of selectors) {
+      const links = document.querySelectorAll(sel);
+      for (const a of links) {
+        if (a.closest('#hm-call-overlay') || a.closest('#hm-mini-bar')) continue;
+        const rect = a.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          a.click();
+          return true;
+        }
+      }
+    }
+
+    const btns = document.querySelectorAll('button, [role="button"], a[role="link"]');
+    for (const b of btns) {
+      if (b.closest('#hm-call-overlay') || b.closest('#hm-mini-bar') || b.id === 'hm-top-dots-btn') continue;
+      const rect = b.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).toLowerCase().trim();
+      if (!lbl) continue;
+      if (
+        lbl === 'back' ||
+        lbl === 'chats' ||
+        lbl === 'close' ||
+        lbl === 'done' ||
+        lbl.includes('back to chats') ||
+        lbl.includes('back to messenger') ||
+        lbl.includes('return to chats') ||
+        lbl.includes('all chats')
+      ) {
+        b.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function returnToChatList() {
+    if (returningToChatList) return;
+    returningToChatList = true;
+
+    const targetChatListUrl = getCanonicalChatListUrl();
+
+    // Step 1: Give Messenger ~180ms to process the real Leave/End Call click, then trigger SPA Back/Chats
+    setTimeout(() => {
+      // Handle optional confirmation / post-call close button (never click Rejoin/Call again)
+      const postCallBtns = document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="button"]');
+      for (const b of postCallBtns) {
+        if (b.closest('#hm-call-overlay') || b.closest('#hm-mini-bar')) continue;
+        const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase().trim();
+        if ((t === 'leave call' || t === 'leave' || t === 'close' || t === 'done' || t === 'not now' || t === 'dismiss') && !t.includes('rejoin')) {
+          b.click();
+          break;
+        }
+      }
+
+      if (!isChatListUrl(location.href)) {
+        clickChatListBackTrigger();
+      }
+    }, 180);
+
+    // Step 2: Guarantee immediate return to Chat List if still on /groupcall, /call, or inside a thread /t/
+    setTimeout(() => {
+      returningToChatList = false;
+      const pathLower = (location.pathname || '').toLowerCase();
+      const stillInCallRoute = pathLower.includes('/groupcall') || pathLower.includes('/call') || pathLower.includes('/rtc');
+
+      if (stillInCallRoute && window.opener) {
+        try { window.close(); } catch (e) {}
+      }
+
+      if (!isChatListUrl(location.href) || stillInCallRoute) {
+        try {
+          window.location.replace(targetChatListUrl);
+        } catch (e) {
+          window.location.href = targetChatListUrl;
+        }
+      }
+    }, 480);
   }
 
   function clampMiniBarPosition() {
@@ -124,6 +254,25 @@
     });
   }
 
+  function extractGroupNameFromRow(rowEl) {
+    if (!rowEl) return '';
+    const texts = [];
+    rowEl.querySelectorAll('span, a, h1, h2, h3, [role="heading"]').forEach((node) => {
+      if (node.closest('button, [role="button"]')) return;
+      const t = (node.innerText || node.textContent || '').trim().split('\n')[0];
+      if (t) texts.push(t);
+    });
+    if (texts.length === 0 && rowEl.innerText) {
+      rowEl.innerText.split('\n').forEach((line) => texts.push(line.trim()));
+    }
+    for (const t of texts) {
+      if (t && t.length >= 2 && t.length <= 72 && !isIgnoredGroupTitle(t)) {
+        return t;
+      }
+    }
+    return '';
+  }
+
   // Immediately intercept clicks on Messenger Call buttons so Android Call List opens with ZERO extra button tap!
   document.addEventListener('click', (ev) => {
     const target = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href*="/groupcall"], a[href*="/call"]') : null;
@@ -134,7 +283,7 @@
       (target.getAttribute('aria-label') || '') + ' ' +
       (target.getAttribute('title') || '') + ' ' +
       (target.innerText || '')
-    ).toLowerCase();
+    ).toLowerCase().trim();
 
     const href = (target.getAttribute && target.getAttribute('href')) || '';
     const isCallTrigger =
@@ -143,11 +292,25 @@
       ((lbl.includes('start a voice call') || lbl.includes('start a video call') ||
         lbl.includes('audio call') || lbl.includes('video call') ||
         lbl.includes('join call') || lbl.includes('join room') ||
-        lbl.includes('call group') || lbl === 'call') &&
+        lbl.includes('call group') || lbl === 'call' || lbl === 'join') &&
         !lbl.includes('end call') && !lbl.includes('leave call') && !lbl.includes('decline'));
 
     if (isCallTrigger) {
-      captureActiveThreadGroupMeta();
+      callEndCooldownUntil = 0;
+
+      // Check if triggered from a Chat List row ("Join" / "Call" button)
+      const row = target.closest('[role="row"], [role="listitem"], li');
+      if (row) {
+        const rowGroupName = extractGroupNameFromRow(row);
+        if (rowGroupName) {
+          detectedGroupName = rowGroupName;
+          clickedGroupNameLockUntil = Date.now() + 4000;
+        }
+      }
+      if (!detectedGroupName || Date.now() > clickedGroupNameLockUntil) {
+        captureActiveThreadGroupMeta(true);
+      }
+
       userManuallyMinimized = false;
       autoOpenedForCurrentCall = true;
       setTimeout(() => {
@@ -385,18 +548,83 @@
     );
   }
 
+  function isIgnoredGroupTitle(txt) {
+    if (!txt) return true;
+    const lower = txt.toLowerCase().trim();
+    if (lower.length < 2 || lower.length > 72) return true;
+    if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(lower)) return true;
+    if (/^\d+\s*(people|members?|participants?|active)$/i.test(lower)) return true;
+    if (/^active\s+\d+[mhd]\s+ago$/i.test(lower)) return true;
+
+    const blockedExact = new Set([
+      'chats', 'messenger', 'facebook', 'people', 'marketplace', 'requests',
+      'archive', 'archived chats', 'calls', 'call', 'stories', 'notes',
+      'communities', 'channels', 'notifications', 'settings', 'privacy',
+      'active', 'active now', 'contacts', 'menu', 'meta ai', 'unread',
+      'spam', 'message requests', 'restricted', 'video call', 'audio call',
+      'voice call', 'group call', 'in call', 'calling', 'calling...',
+      'ringing', 'ringing...', 'connecting', 'connecting...', 'reconnecting',
+      'call ended', 'you left the call', 'end-to-end encrypted', 'chat info',
+      'conversation information', 'people in this call', 'add people',
+      'join', 'join call', 'someone', 'unknown'
+    ]);
+    if (blockedExact.has(lower)) return true;
+
+    return (
+      lower.includes('search messenger') ||
+      lower.includes('participants') ||
+      lower.includes('are you speaking') ||
+      lower.includes('connect with your') ||
+      lower.includes('end-to-end encrypted') ||
+      lower.includes('tap to return') ||
+      lower.includes('new message')
+    );
+  }
+
+  function cleanTitleText(raw) {
+    if (!raw) return '';
+    return raw
+      .replace(/^\(\d+\)\s*/, '')
+      .replace(/\s*[|\-–]\s*(Messenger|Facebook).*$/i, '')
+      .replace(/^Calling\s+/i, '')
+      .replace(/\.{3}$/, '')
+      .trim();
+  }
+
   // Capture the active Messenger Group/Conversation name & avatar BEFORE entering a call
   // so top-left shows the EXACT group name and the group's own DP is EXCLUDED from the member list.
   // Locked while in-call so a real member's avatar is never accidentally added to the exclusion set.
-  function captureActiveThreadGroupMeta() {
+  function captureActiveThreadGroupMeta(forceFromMain) {
     const currentlyInCall = isInCall();
+    const currentPath = location.pathname || '/';
+
+    if (!currentlyInCall && currentPath !== lastObservedPath) {
+      lastObservedPath = currentPath;
+      if (Date.now() > clickedGroupNameLockUntil) {
+        detectedGroupName = '';
+        detectedGroupAvatarKeys.clear();
+        detectedGroupAvatarKey = '';
+      }
+    }
+
+    if (!currentlyInCall && isChatListUrl(location.href) && Date.now() > clickedGroupNameLockUntil) {
+      detectedGroupName = '';
+      detectedGroupAvatarKeys.clear();
+      detectedGroupAvatarKey = '';
+      return;
+    }
+
+    // Prioritize [role="main"] thread header first so open modals/dialogs don't overwrite the real group name
     const headerSelectors = [
-      '[role="dialog"] header h1',
-      '[role="dialog"] header h2',
-      '[role="dialog"] [role="heading"]',
       '[role="main"] header h1',
       '[role="main"] header h2',
+      '[role="main"] header h3',
+      '[role="main"] header [role="heading"]',
       '[role="main"] [role="heading"]',
+      '[role="main"] header a[href*="/t/"] span',
+      '[role="dialog"] header h1',
+      '[role="dialog"] header h2',
+      '[role="dialog"] header [role="heading"]',
       'h1',
       'h2'
     ];
@@ -404,24 +632,18 @@
     for (const sel of headerSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const el of nodes) {
-        if (el.closest('#hm-call-overlay') || el.closest('#hm-mini-bar') || el.closest('[role="navigation"]')) continue;
-        const txt = (el.innerText || el.textContent || '').trim().split('\n')[0];
-        if (!txt || txt.length < 2 || txt.length > 72) continue;
-        const lower = txt.toLowerCase();
         if (
-          lower === 'chats' ||
-          lower === 'messenger' ||
-          lower === 'people' ||
-          lower === 'marketplace' ||
-          lower === 'requests' ||
-          lower === 'archive' ||
-          lower === 'calls' ||
-          lower.includes('search messenger') ||
-          lower.includes('participants') ||
-          lower.includes('are you speaking') ||
-          lower.includes('connect with your')
+          el.closest('#hm-call-overlay') ||
+          el.closest('#hm-mini-bar') ||
+          el.closest('[role="navigation"]') ||
+          el.closest('[aria-label="Conversation list" i]') ||
+          el.closest('[aria-label="Chats" i]')
         ) continue;
-        if (!currentlyInCall || !detectedGroupName) {
+
+        const txt = cleanTitleText((el.innerText || el.textContent || '').trim().split('\n')[0]);
+        if (isIgnoredGroupTitle(txt)) continue;
+
+        if (!currentlyInCall || forceFromMain || !detectedGroupName) {
           detectedGroupName = txt;
         }
 
@@ -457,12 +679,9 @@
       }
     }
 
-    if (!detectedGroupName && document.title) {
-      const cleanedTitle = document.title
-        .replace(/^\(\d+\)\s*/, '')
-        .replace(/\s*[|\-–]\s*(Messenger|Facebook).*$/i, '')
-        .trim();
-      if (cleanedTitle && !isGenericName(cleanedTitle)) {
+    if ((!detectedGroupName || !currentlyInCall) && document.title) {
+      const cleanedTitle = cleanTitleText(document.title);
+      if (cleanedTitle && !isGenericName(cleanedTitle) && !isIgnoredGroupTitle(cleanedTitle)) {
         detectedGroupName = cleanedTitle;
       }
     }
@@ -627,7 +846,15 @@
         background: #28c76f;
         flex-shrink: 0;
       }
-      #hm-mini-text { font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+      #hm-mini-text {
+        font-size: 12.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        max-width: 150px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: pointer;
+      }
       .hm-mini-icon-btn {
         width: 30px; height: 30px; border-radius: 50%; border: none;
         background: rgba(255,255,255,0.14); color: #fff;
@@ -667,7 +894,7 @@
         background: rgba(255,255,255,0.12); color: #fff;
         display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
       }
-      #hm-header-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+      #hm-header-text { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
       #hm-header-title {
         color: #ffffff; font-size: 16px; font-weight: 700; line-height: 1.2;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1037,14 +1264,31 @@
       showToast(speakerOn ? 'Speaker: Loud' : 'Speaker: Quiet');
     });
 
-    document.getElementById('hm-btn-end').addEventListener('click', () => {
+    document.getElementById('hm-btn-end').addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      callEndCooldownUntil = Date.now() + 5000;
       emojiOpen = false;
       emojiPanel.classList.remove('hm-open');
       autoOpenedForCurrentCall = false;
       userManuallyMinimized = false;
-      clickRealButton(['leave call', 'end call', 'hang up', 'leave', 'decline'], ['participant']);
+      wasInCall = false;
+      memberOrderMap.clear();
+      nextMemberSerial = 1;
+      lastRenderSignature = '';
+
       setMinimized(false);
       toggleOverlay(false);
+      const topDots = document.getElementById('hm-top-dots-btn');
+      if (topDots) topDots.style.display = 'none';
+
+      clickRealButton(
+        ['leave call', 'end call', 'hang up', 'end audio call', 'end video call', 'leave room', 'leave', 'decline'],
+        ['participant', 'notification', 'conversation', 'chat']
+      );
+
+      returnToChatList();
     });
 
     const backdrop = document.getElementById('hm-action-backdrop');
@@ -1079,7 +1323,7 @@
       ensureMediaPlaying(); startAudioKeepAlive(); activateMediaSession();
     } else {
       if (miniBar) miniBar.style.display = 'none';
-      toggleOverlay(true);
+      if (isInCall()) toggleOverlay(true);
     }
   }
 
@@ -1146,6 +1390,9 @@
   // Strict call detection — NEVER falsely triggers on the Messenger Chat List
   // ("Mute notifications", "Unmute conversation", "Send a voice clip", or chat videos/audios)!
   function isInCall() {
+    if (Date.now() < callEndCooldownUntil) {
+      return false;
+    }
     const path = (location.pathname || '').toLowerCase();
     const href = (location.href || '').toLowerCase();
     if (/\/(groupcall|call)(\/|\?|$)/i.test(path) || href.includes('/groupcall/')) {
@@ -1585,10 +1832,17 @@
     });
     list.sort((a, b) => (memberOrderMap.get(a.key) || 0) - (memberOrderMap.get(b.key) || 0));
     const total = list.length;
-    const isSingleMode = total === 1 && !location.href.toLowerCase().includes('/groupcall');
+    const isGroupContext = location.href.toLowerCase().includes('/groupcall') || detectedGroupAvatarKeys.size > 0 || total > 1;
+    const isSingleMode = total === 1 && !isGroupContext;
 
     const miniText = document.getElementById('hm-mini-text');
-    if (miniText) miniText.textContent = total > 0 ? ('Call (' + total + ')') : 'Call Active';
+    if (miniText) {
+      if (detectedGroupName) {
+        miniText.textContent = total > 0 ? (detectedGroupName + ' (' + total + ')') : detectedGroupName;
+      } else {
+        miniText.textContent = total > 0 ? ('Call (' + total + ')') : 'Call Active';
+      }
+    }
     if (!overlayActive) return;
 
     const overlay = document.getElementById('hm-call-overlay');
@@ -1613,7 +1867,7 @@
     const headerTitle = document.getElementById('hm-header-title');
     const headerSub = document.getElementById('hm-header-sub');
     if (headerTitle) {
-      headerTitle.textContent = isSingleMode ? list[0].name : (detectedGroupName || 'Group Call Members');
+      headerTitle.textContent = detectedGroupName || (isSingleMode && list[0] ? list[0].name : 'Group Call');
     }
     if (headerSub) {
       headerSub.textContent = isSingleMode ? 'Direct Call · HD Profile Background' : (total > 0 ? (total + ' active in call · Scroll for all') : 'Waiting for members...');
@@ -1649,7 +1903,8 @@
     if (renderTimer) return;
     renderTimer = setTimeout(() => {
       renderTimer = null;
-      captureActiveThreadGroupMeta();
+      recordChatListLocation();
+      captureActiveThreadGroupMeta(false);
       harvestAvatars();
       if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
     }, 200);
@@ -1672,7 +1927,7 @@
     if (btn) btn.classList.toggle('hm-active', show);
     if (show) {
       lastRenderSignature = '';
-      captureActiveThreadGroupMeta();
+      captureActiveThreadGroupMeta(true);
       ensureMediaPlaying(); startAudioKeepAlive(); activateMediaSession(); harvestAvatars();
       renderGrid(); syncControlStates();
     }
@@ -1697,7 +1952,8 @@
       createOverlayElements();
       ensureObserver();
       installBackgroundCallGuard();
-      captureActiveThreadGroupMeta();
+      recordChatListLocation();
+      captureActiveThreadGroupMeta(false);
       harvestAvatars();
     } catch (e) {}
 
@@ -1708,6 +1964,7 @@
       if (btn) btn.style.display = inCall ? 'flex' : 'none';
 
       if (inCall) {
+        wasInCall = true;
         ensureMediaPlaying();
         activateMediaSession();
         // AUTO-OPEN immediately on entering a call (NO extra button press needed!)
@@ -1717,11 +1974,20 @@
         }
         if (minimizedMode && miniBar) miniBar.style.display = 'flex';
       } else {
+        const justEnded = wasInCall;
+        wasInCall = false;
         autoOpenedForCurrentCall = false;
         userManuallyMinimized = false;
         if (memberOrderMap.size > 0) { memberOrderMap.clear(); nextMemberSerial = 1; }
         if (minimizedMode) { minimizedMode = false; if (miniBar) miniBar.style.display = 'none'; }
         if (overlayActive) toggleOverlay(false);
+
+        if (justEnded && !returningToChatList && Date.now() >= callEndCooldownUntil) {
+          const p = (location.pathname || '').toLowerCase();
+          if (p.includes('/groupcall') || p.includes('/call')) {
+            returnToChatList();
+          }
+        }
       }
 
       if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
