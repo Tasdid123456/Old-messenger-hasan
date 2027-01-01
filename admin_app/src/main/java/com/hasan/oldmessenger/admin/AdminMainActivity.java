@@ -39,21 +39,39 @@ import java.util.concurrent.Executors;
 /**
  * 17. AdminMainActivity.java
  * Dedicated standalone Admin App ONLY for 𝗛𝗔𝗦𝗔𝗡 𝗢𝗟𝗗 𝗠𝗘𝗦𝗦𝗘𝗡𝗚𝗘𝗥.
- * Isolated Server API: https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/devices
+ * Isolated Server API: https://hasan-auto-call-997.ai.studio/api/old-messenger/devices
  * Default Passcode: hasan997
  */
 public class AdminMainActivity extends AppCompatActivity {
 
-    public static final String SYNC_API_URL = "https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/devices";
-    public static final String AUTH_BASE_URL = "https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/admin/auth";
+    public static final String SYNC_API_URL = "https://hasan-auto-call-997.ai.studio/api/old-messenger/devices";
+    public static final String AUTH_BASE_URL = "https://hasan-auto-call-997.ai.studio/api/old-messenger/admin/auth";
 
     private static final String PREF_AUTH = "hasan_old_msg_admin_auth";
     private static final String KEY_TOKEN = "session_token";
     private static final String KEY_CACHED_DEVICES = "cached_devices_json";
     private static final String KEY_PENDING_OPS = "pending_offline_ops_json";
     private static final String KEY_DELETED_IDS = "deleted_device_ids_json";
+    private static final String KEY_CUSTOM_SERVER_ORIGIN = "custom_server_origin";
     private static final String LOCAL_PASS_SHA256 = "9676f4fd0faba7752d95c47312f0d276ce29faa89fac3aba22191227628501cb";
     private static final String LOCAL_OFFLINE_TOKEN = "local_offline_admin_session";
+    private boolean lastErrorWasProxy = false;
+
+    private String getActiveOrigin() {
+        String custom = getSharedPreferences(PREF_AUTH, MODE_PRIVATE).getString(KEY_CUSTOM_SERVER_ORIGIN, "");
+        if (custom != null && !custom.trim().isEmpty()) {
+            return custom.trim().replaceAll("/+$", "");
+        }
+        return "https://hasan-auto-call-997.ai.studio";
+    }
+
+    private String getSyncApiUrl() {
+        return getActiveOrigin() + "/api/old-messenger/devices";
+    }
+
+    private String getAuthBaseUrl() {
+        return getActiveOrigin() + "/api/old-messenger/admin/auth";
+    }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -117,7 +135,7 @@ public class AdminMainActivity extends AppCompatActivity {
             }
             saveCachedDevices();
             renderDevices();
-            runAdminMutation("POST", SYNC_API_URL + "/approve-all", "{}", "All pending approved permanently");
+            runAdminMutation("POST", getSyncApiUrl() + "/approve-all", "{}", "All pending approved permanently");
         });
 
         btnAllOn.setOnClickListener(v -> {
@@ -129,7 +147,7 @@ public class AdminMainActivity extends AppCompatActivity {
             }
             saveCachedDevices();
             renderDevices();
-            runAdminMutation("POST", SYNC_API_URL + "/bulk", "{\"mode\":\"all_time_on\"}", "All phones Always ON");
+            runAdminMutation("POST", getSyncApiUrl() + "/bulk", "{\"mode\":\"all_time_on\"}", "All phones Always ON");
         });
 
         btnAllOff.setOnClickListener(v -> {
@@ -141,10 +159,11 @@ public class AdminMainActivity extends AppCompatActivity {
             }
             saveCachedDevices();
             renderDevices();
-            runAdminMutation("POST", SYNC_API_URL + "/bulk", "{\"mode\":\"all_time_off\"}", "All phones turned OFF");
+            runAdminMutation("POST", getSyncApiUrl() + "/bulk", "{\"mode\":\"all_time_off\"}", "All phones turned OFF");
         });
 
         btnLogout.setOnClickListener(v -> logoutAdmin());
+        tvAdminStatus.setOnClickListener(v -> showServerUrlDialog());
 
         startTitleAnimation();
         startTimerLoop();
@@ -212,13 +231,14 @@ public class AdminMainActivity extends AppCompatActivity {
             try {
                 JSONObject body = new JSONObject();
                 body.put("password", password);
-                String resp = sendRequest("POST", AUTH_BASE_URL + "/login", body.toString(), null);
+                String resp = sendRequest("POST", getAuthBaseUrl() + "/login", body.toString(), null);
                 JSONObject obj = new JSONObject(resp);
                 String tok = obj.optString("token", "");
                 if (!tok.isEmpty()) {
                     sessionToken = tok;
                     getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, tok).commit();
                     isOffline = false;
+                    lastErrorWasProxy = false;
                     handler.post(() -> {
                         Toast.makeText(this, "Admin connected (Live Sync)", Toast.LENGTH_SHORT).show();
                         syncPendingAndFetch();
@@ -232,6 +252,7 @@ public class AdminMainActivity extends AppCompatActivity {
                     handler.post(() -> showPasswordDialog("Incorrect Password — Try Again"));
                     return;
                 }
+                lastErrorWasProxy = msg.contains("PROXY_REDIRECT");
                 // Server returned 302 cookie-check proxy redirect or is offline/unreachable:
                 // verify default passcode locally so Admin is never locked out.
                 if (matchesLocalDefaultPasscode(password)) {
@@ -242,15 +263,15 @@ public class AdminMainActivity extends AppCompatActivity {
                         renderDevices();
                         Toast.makeText(
                             this,
-                            msg.contains("PROXY_REDIRECT")
-                                ? "Unlocked locally (Server proxy blocked direct API)"
+                            lastErrorWasProxy
+                                ? "Proxy 302 blocked live sync · Tap status bar to set Published URL"
                                 : "Unlocked in Offline Mode",
                             Toast.LENGTH_LONG
                         ).show();
                     });
                 } else {
                     handler.post(() -> showPasswordDialog(
-                        msg.contains("PROXY_REDIRECT")
+                        lastErrorWasProxy
                             ? "Server Proxy Blocked — Enter hasan997"
                             : "Offline — Check Connection or Password"
                     ));
@@ -259,14 +280,49 @@ public class AdminMainActivity extends AppCompatActivity {
         });
     }
 
+    private void showServerUrlDialog() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("https://your-published-app.run.app");
+        input.setText(getActiveOrigin());
+
+        new AlertDialog.Builder(this)
+            .setTitle("Live Server URL")
+            .setMessage("Preview URLs (ais-pre / ais-dev) block Android API calls with HTTP 302. Publish the app and paste the live Published URL here:")
+            .setView(input)
+            .setPositiveButton("Save & Sync", (dialog, which) -> {
+                String raw = input.getText().toString().trim().replaceAll("/+$", "");
+                raw = raw.replaceAll("/api/.*$", "");
+                if (!raw.startsWith("http://") && !raw.startsWith("https://")) {
+                    Toast.makeText(this, "Enter a valid https:// URL", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
+                    .putString(KEY_CUSTOM_SERVER_ORIGIN, raw)
+                    .remove(KEY_TOKEN)
+                    .commit();
+                sessionToken = null;
+                lastErrorWasProxy = false;
+                showPasswordDialog("Sign In on New Server (hasan997)");
+            })
+            .setNeutralButton("Reset", (dialog, which) -> {
+                getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
+                    .remove(KEY_CUSTOM_SERVER_ORIGIN)
+                    .commit();
+                syncPendingAndFetch();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
     private void logoutAdmin() {
         final String tok = sessionToken;
         sessionToken = null;
         getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().remove(KEY_TOKEN).commit();
-        if (tok != null) {
+        if (tok != null && !LOCAL_OFFLINE_TOKEN.equals(tok)) {
             executor.execute(() -> {
                 try {
-                    sendRequest("POST", AUTH_BASE_URL + "/logout", "{}", tok);
+                    sendRequest("POST", getAuthBaseUrl() + "/logout", "{}", tok);
                 } catch (Exception ignored) {}
             });
         }
@@ -295,10 +351,13 @@ public class AdminMainActivity extends AppCompatActivity {
                 } else {
                     prefs.edit().putString(KEY_PENDING_OPS, remaining.toString()).apply();
                 }
-                String resp = sendRequest("GET", SYNC_API_URL, null, token);
+                String resp = sendRequest("GET", getSyncApiUrl(), null, token);
                 isOffline = false;
+                lastErrorWasProxy = false;
                 applyServerDeviceList(resp);
             } catch (Exception e) {
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                lastErrorWasProxy = msg.contains("PROXY_REDIRECT");
                 isOffline = true;
                 handler.post(this::renderDevices);
             }
@@ -451,14 +510,18 @@ public class AdminMainActivity extends AppCompatActivity {
     private void renderDevices() {
         if (tvAdminStatus != null) {
             tvAdminStatus.setText(isOffline
-                ? "Offline Mode · Cached Devices (" + devices.size() + ")"
+                ? (lastErrorWasProxy
+                    ? "Proxy Blocked (HTTP 302) · Tap here to set Published URL"
+                    : "Offline Mode · Cached (" + devices.size() + ") · Tap to edit Server URL")
                 : "Live Sync Active · Real Old Messenger Phones (" + devices.size() + ")");
         }
         listContainer.removeAllViews();
         if (devices.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("No 𝗛𝗔𝗦𝗔𝗡 𝗢𝗟𝗗 𝗠𝗘𝗦𝗦𝗘𝗡𝗚𝗘𝗥 phones installed yet.");
-            empty.setTextColor(Color.parseColor("#94A3B8"));
+            empty.setText(lastErrorWasProxy
+                ? "Cannot load phone list because this APK uses a preview URL (ais-pre / ais-dev) blocked by HTTP 302.\n\n1. Publish the app in AI Studio.\n2. Put the Published URL in GitHub Setup and rebuild Main + Admin APKs.\n3. Or tap the status line above to paste the Published URL here."
+                : "No 𝗛𝗔𝗦𝗔𝗡 𝗢𝗟𝗗 𝗠𝗘𝗦𝗦𝗘𝗡𝗚𝗘𝗥 phones registered yet.");
+            empty.setTextColor(Color.parseColor(lastErrorWasProxy ? "#FBBF24" : "#94A3B8"));
             empty.setPadding(24, 32, 24, 32);
             listContainer.addView(empty);
             return;
@@ -497,7 +560,7 @@ public class AdminMainActivity extends AppCompatActivity {
                     d.remainingSeconds = 0;
                     saveCachedDevices();
                     renderDevices();
-                    runAdminMutation("POST", SYNC_API_URL + "/" + d.id + "/approve", "{}", d.name + " approved permanently");
+                    runAdminMutation("POST", getSyncApiUrl() + "/" + d.id + "/approve", "{}", d.name + " approved permanently");
                 }));
             }
             row.addView(makeBtn("Set Time", "#0284C7", v -> showDeviceControlDialog(d)));
@@ -507,7 +570,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", SYNC_API_URL + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
+                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             }));
 
             card.addView(title);
@@ -586,7 +649,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = totalMins * 60L;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", SYNC_API_URL + "/" + d.id, "{\"action\":\"set_duration\",\"minutes\":" + totalMins + "}", "Timer set: " + days + "d " + hours + "h " + mins + "m");
+                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"set_duration\",\"minutes\":" + totalMins + "}", "Timer set: " + days + "d " + hours + "h " + mins + "m");
             })
             .setNeutralButton("Always ON", (dialog, which) -> {
                 if (!ensureLoggedIn()) return;
@@ -595,7 +658,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", SYNC_API_URL + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " Always ON");
+                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " Always ON");
             })
             .setNegativeButton("Turn OFF", (dialog, which) -> {
                 if (!ensureLoggedIn()) return;
@@ -604,7 +667,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", SYNC_API_URL + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
+                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             })
             .show();
     }
