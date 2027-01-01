@@ -31,12 +31,12 @@ import java.util.concurrent.Executors;
 /**
  * 10. LicenseGateActivity.java
  * Dedicated approval gate ONLY for 𝗛𝗔𝗦𝗔𝗡 𝗢𝗟𝗗 𝗠𝗘𝗦𝗦𝗘𝗡𝗚𝗘𝗥.
- * Endpoint: https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/devices
+ * Endpoint: https://hasan-auto-call-997.ai.studio/api/old-messenger/devices
  * Once permanently approved, stays ON forever (even offline) until Admin explicitly turns OFF.
  */
 public class LicenseGateActivity extends AppCompatActivity {
 
-    public static final String SYNC_API_URL = "https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/devices";
+    public static final String SYNC_API_URL = "https://hasan-auto-call-997.ai.studio/api/old-messenger/devices";
     public static final String TELEGRAM_HANDLE = "@Md_Hasan_Vip";
     public static final String TELEGRAM_URL = "https://t.me/Md_Hasan_Vip";
 
@@ -148,6 +148,7 @@ public class LicenseGateActivity extends AppCompatActivity {
                 body.put("appVersion", "2.0.0");
 
                 HttpURLConnection conn = (HttpURLConnection) new URL(SYNC_API_URL + "/register").openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(9000);
                 conn.setReadTimeout(10000);
@@ -158,6 +159,10 @@ public class LicenseGateActivity extends AppCompatActivity {
                 }
 
                 int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    conn.disconnect();
+                    throw new Exception("PROXY_REDIRECT HTTP " + code);
+                }
                 InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
                 StringBuilder sb = new StringBuilder();
                 if (is != null) {
@@ -175,11 +180,15 @@ public class LicenseGateActivity extends AppCompatActivity {
 
                 handler.post(() -> handleStatus(status, mode, remaining));
             } catch (Exception e) {
+                String msg = e.getMessage() == null ? "" : e.getMessage();
+                final boolean isProxyBlock = msg.contains("PROXY_REDIRECT");
                 handler.post(() -> {
-                    titleView.setText("Waiting for Connection");
+                    titleView.setText(isProxyBlock ? "Server Proxy Blocked (302)" : "Waiting for Connection");
                     titleView.setTextColor(Color.parseColor("#FBBF24"));
                     infoView.setText("Device: " + deviceName + "\nID: " + deviceId +
-                        "\n\nCould not reach admin server right now.\nTap CHECK APPROVAL STATUS to retry.");
+                        (isProxyBlock
+                            ? "\n\nThis APK is pointing to a preview URL (ais-pre) that blocks Android API calls.\nPublish the app in AI Studio, put the live Published URL in GitHub Setup, and rebuild both APKs."
+                            : "\n\nCould not reach admin server right now.\nTap CHECK APPROVAL STATUS to retry."));
                 });
             }
         });
