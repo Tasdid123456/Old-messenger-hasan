@@ -18,6 +18,8 @@
   const TELEGRAM_ID = '@Md_Hasan_Vip';
   const avatarCache = new Map(); // name -> { url, score }
   const removedUntilMap = new Map();
+  const memberOrderMap = new Map(); // key -> fixed serial number for neat non-jumping order
+  let nextMemberSerial = 1;
   let overlayActive = false;
   let userManuallyMinimized = false;
   let autoOpenedForCurrentCall = false;
@@ -581,12 +583,12 @@
       }
       #hm-header-sub { color: #28c76f; font-size: 12px; font-weight: 600; margin-top: 2px; }
 
-      /* Vertical Scrollable Grid — 50+ simultaneous participants NEVER hidden! */
+      /* Vertical Scrollable Grid — 50+ simultaneous participants NEVER overlap or hide! */
       #hm-grid {
         position: relative; z-index: 3; flex: 1 1 auto; min-height: 0; width: 100%;
         box-sizing: border-box; padding: 10px; display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        grid-auto-rows: max-content; gap: 10px; align-content: start;
+        grid-auto-rows: minmax(168px, auto); gap: 10px; align-content: start;
         overflow-y: auto; overflow-x: hidden;
         overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
       }
@@ -602,14 +604,15 @@
       }
 
       .hm-tile {
-        position: relative; width: 100%; height: 0; padding-bottom: 118%;
-        border-radius: 16px; overflow: hidden;
+        position: relative; width: 100%; min-width: 0;
+        height: 100%; min-height: 168px; aspect-ratio: 1 / 1.16;
+        border-radius: 16px; overflow: hidden; align-self: stretch;
         background: linear-gradient(155deg, #1d2331 0%, #10141d 100%);
         border: 1px solid rgba(255, 255, 255, 0.14);
         box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48); box-sizing: border-box;
       }
       #hm-call-overlay.hm-single-mode .hm-tile {
-        max-width: 340px; margin: 0 auto; background: transparent; border: none; box-shadow: none;
+        max-width: 340px; margin: 0 auto; min-height: 220px; background: transparent; border: none; box-shadow: none;
       }
       .hm-tile.hm-speaking {
         border: 2px solid #28c76f;
@@ -1273,6 +1276,23 @@
       '<div class="hm-tile-footer"><div class="hm-tile-name"></div>' +
         '<button class="hm-tile-dots-btn" type="button" aria-label="Admin options">⋮</button>' +
       '</div>';
+    const bgImg = tile.querySelector('.hm-tile-bg-img');
+    const avImg = tile.querySelector('.hm-avatar-img');
+    const avInit = tile.querySelector('.hm-avatar-initial');
+    if (bgImg) {
+      bgImg.addEventListener('error', () => {
+        const fb = bgImg.dataset.fallback || '';
+        if (fb && bgImg.src !== fb) { bgImg.dataset.fallback = ''; bgImg.src = fb; }
+        else { bgImg.style.display = 'none'; }
+      });
+    }
+    if (avImg) {
+      avImg.addEventListener('error', () => {
+        const fb = avImg.dataset.fallback || '';
+        if (fb && avImg.src !== fb) { avImg.dataset.fallback = ''; avImg.src = fb; }
+        else { avImg.style.display = 'none'; if (avInit) avInit.style.display = 'block'; }
+      });
+    }
     tile.querySelector('.hm-tile-dots-btn').addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       if (tile.__participant) openTileActionMenu(tile.__participant);
@@ -1309,8 +1329,8 @@
     const avInit = tile.querySelector('.hm-avatar-initial');
     if (avInit) avInit.textContent = (p.name || 'M').charAt(0).toUpperCase();
     if (urlInfo.primary) {
-      if (bgImg) { bgImg.style.display = 'block'; bgImg.src = urlInfo.primary; }
-      if (avImg && avInit) { avImg.style.display = 'block'; avInit.style.display = 'none'; avImg.src = urlInfo.primary; }
+      if (bgImg) { bgImg.dataset.fallback = urlInfo.fallback || ''; bgImg.style.display = 'block'; bgImg.src = urlInfo.primary; }
+      if (avImg && avInit) { avImg.dataset.fallback = urlInfo.fallback || ''; avImg.style.display = 'block'; avInit.style.display = 'none'; avImg.src = urlInfo.primary; }
     } else {
       if (bgImg) bgImg.style.display = 'none';
       if (avImg) avImg.style.display = 'none';
@@ -1320,6 +1340,13 @@
 
   function renderGrid() {
     const list = collectCallParticipants();
+    // Assign fixed serial number on join so profiles stay neatly ordered and never jump around
+    list.forEach((p) => {
+      if (!memberOrderMap.has(p.key)) {
+        memberOrderMap.set(p.key, nextMemberSerial++);
+      }
+    });
+    list.sort((a, b) => (memberOrderMap.get(a.key) || 0) - (memberOrderMap.get(b.key) || 0));
     const total = list.length;
     const isSingleMode = total === 1 && !location.href.toLowerCase().includes('/groupcall');
 
@@ -1432,6 +1459,7 @@
     } else {
       autoOpenedForCurrentCall = false;
       userManuallyMinimized = false;
+      if (memberOrderMap.size > 0) { memberOrderMap.clear(); nextMemberSerial = 1; }
       if (minimizedMode) { minimizedMode = false; if (miniBar) miniBar.style.display = 'none'; }
       if (overlayActive) toggleOverlay(false);
     }
