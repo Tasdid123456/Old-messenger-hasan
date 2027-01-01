@@ -337,7 +337,7 @@
 
   function getAvatarKey(url) {
     if (!url) return '';
-    if (url.startsWith('data:image/')) return url.slice(0, 120);
+    if (url.startsWith('data:image/')) return url.slice(0, 48) + ':' + url.length + ':' + url.slice(-64);
     try {
       const u = new URL(url);
       if (u.hostname.includes('fbcdn.net') || u.hostname.includes('fbsbx.com')) {
@@ -567,24 +567,40 @@
         position: fixed;
         top: 10px;
         right: 10px;
-        width: 46px;
-        height: 46px;
+        width: 42px;
+        height: 42px;
         border-radius: 50%;
-        background: #16a34a;
-        border: 2px solid #bbf7d0;
+        background: rgba(24, 28, 36, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.22);
         color: #ffffff;
         display: none;
         align-items: center;
         justify-content: center;
         z-index: 2147483647;
         cursor: pointer;
-        box-shadow: 0 4px 16px rgba(22, 163, 74, 0.55);
+        box-shadow: 0 3px 12px rgba(0, 0, 0, 0.55);
+        padding: 0;
+      }
+      #hm-top-dots-btn .hm-btn-green-dot {
+        position: absolute;
+        top: 3px;
+        right: 3px;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #22c55e;
+        border: 1.5px solid #0f172a;
+        pointer-events: none;
       }
       #hm-top-dots-btn.hm-active {
-        background: #22c55e;
-        border-color: #ffffff;
-        color: #052e16;
-        box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.45), 0 4px 18px rgba(0, 0, 0, 0.65);
+        background: rgba(34, 40, 52, 0.96);
+        border-color: rgba(255, 255, 255, 0.42);
+        color: #ffffff;
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.68);
+      }
+      #hm-top-dots-btn.hm-active .hm-btn-green-dot {
+        background: #4ade80;
+        box-shadow: 0 0 6px rgba(74, 222, 128, 0.85);
       }
       #hm-mini-bar {
         position: fixed;
@@ -640,7 +656,7 @@
       #hm-call-overlay.hm-single-mode #hm-call-single-scrim { display: block; }
 
       #hm-top-header {
-        position: relative; flex: 0 0 auto; height: 60px; padding: 10px 60px 10px 12px;
+        position: relative; flex: 0 0 auto; height: 60px; padding: 10px 66px 10px 12px;
         display: flex; align-items: center; gap: 10px;
         background: rgba(11, 14, 20, 0.88);
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -724,8 +740,17 @@
       .hm-avatar-box { width: 48%; max-width: 96px; min-width: 54px; margin: 0 auto; }
       .hm-avatar-wrap {
         position: relative; width: 100%; padding-top: 100%; border-radius: 50%;
-        background: linear-gradient(135deg, #28c76f, #0ea5e9);
+        background: #28c76f;
         box-shadow: 0 4px 16px rgba(0,0,0,0.72);
+      }
+      .hm-tile.hm-no-avatar {
+        background: linear-gradient(180deg, #9ca3af 0%, #6b7280 58%, #20242a 100%);
+      }
+      .hm-tile.hm-no-avatar .hm-avatar-wrap {
+        background: #28c76f;
+      }
+      .hm-tile.hm-no-avatar .hm-avatar-circle {
+        background-color: #e5e7eb;
       }
       .hm-avatar-circle {
         position: absolute; inset: 3px; border-radius: 50%; background-color: #1c212e;
@@ -733,6 +758,8 @@
         color: #fff; font-size: 24px; font-weight: 700; overflow: hidden;
       }
       .hm-avatar-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .hm-avatar-silhouette { width: 100%; height: 100%; display: none; }
+      .hm-avatar-initial { display: none; }
 
       .hm-tile-footer {
         position: absolute; left: 8px; right: 8px; bottom: 8px; height: 28px;
@@ -906,7 +933,9 @@
     const btn = document.createElement('button');
     btn.id = 'hm-top-dots-btn';
     btn.setAttribute('aria-label', 'Toggle Call Grid');
-    btn.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2.1"></circle><circle cx="12" cy="12" r="2.1"></circle><circle cx="19" cy="12" r="2.1"></circle></svg>';
+    btn.innerHTML =
+      '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2.1"></circle><circle cx="12" cy="12" r="2.1"></circle><circle cx="19" cy="12" r="2.1"></circle></svg>' +
+      '<span class="hm-btn-green-dot"></span>';
     btn.addEventListener('click', (e) => {
       e.preventDefault(); e.stopPropagation();
       userManuallyMinimized = false;
@@ -1300,6 +1329,44 @@
       ? callDialog : document.querySelector('[role="main"]') || document.body;
     if (!rootScope) return participants;
 
+    function extractTileName(tile) {
+      const candidates = [];
+      const rawAria = (tile.getAttribute('aria-label') || '').trim();
+      if (rawAria) candidates.push(rawAria);
+
+      const rawText = (tile.innerText || '').trim();
+      if (rawText) {
+        rawText.split('\n').forEach((line) => {
+          const t = line.trim();
+          if (t && t.length <= 72) candidates.push(t);
+        });
+      }
+
+      tile.querySelectorAll('[aria-label]').forEach((el) => {
+        if (el.closest('button, [role="button"]')) return;
+        const a = (el.getAttribute('aria-label') || '').trim();
+        const al = a.toLowerCase();
+        if (!a || al.includes('more option') || al.includes('pin') || al.includes('remove') || al.includes('mic off') || al.includes('microphone off') || al === 'muted' || al === 'unmuted') return;
+        candidates.push(a);
+      });
+
+      tile.querySelectorAll('img[alt]').forEach((im) => {
+        const alt = (im.alt || '').trim();
+        if (alt) candidates.push(alt);
+      });
+
+      const svgTitle = tile.querySelector('svg title');
+      if (svgTitle && svgTitle.textContent) candidates.push(svgTitle.textContent.trim());
+
+      for (const c of candidates) {
+        const cleaned = normalizeName(c);
+        if (cleaned && cleaned.length >= 2 && cleaned.length <= 64 && !isGenericName(cleaned)) {
+          return cleaned;
+        }
+      }
+      return '';
+    }
+
     // Scan ALL tiles without any hidden limit (supports 50+ simultaneous participants scrolling vertically!)
     // Do NOT drop virtualized/off-screen [role="gridcell"] or [role="listitem"] tiles even if rect is 0px!
     const candidates = rootScope.querySelectorAll('[role="gridcell"], [role="listitem"], [aria-label], video');
@@ -1319,26 +1386,19 @@
       }
       if (processedTiles.some((pt) => pt.contains(tile) || tile.contains(pt))) return;
 
-      const rawLabel = (tile.getAttribute('aria-label') || '').trim();
-      const textName = (tile.innerText || '').split('\n')[0].trim();
-      let name = rawLabel || textName;
-      if (!name || name.length > 60 || isGenericName(normalizeName(name))) {
-        const altImg = tile.querySelector('img[alt]');
-        if (altImg && altImg.alt) name = altImg.alt.trim();
-      }
-      const lower = (name || '').toLowerCase();
-      if (lower.includes('leave') || lower.includes('end call') || lower.includes('settings') || lower.includes('add people') || lower.includes('mute notification')) return;
+      const rawMeta = ((tile.getAttribute('aria-label') || '') + ' ' + (tile.innerText || '')).toLowerCase();
+      if (rawMeta.includes('leave') || rawMeta.includes('end call') || rawMeta.includes('settings') || rawMeta.includes('add people') || rawMeta.includes('mute notification')) return;
 
+      const name = extractTileName(tile);
       const imgUrl = getBestTileImage(tile);
       const vidInfo = getActiveVideoFromTile(tile);
-      const cleanCandidateName = normalizeName(name);
-      const hasValidTileName = !isGenericName(cleanCandidateName) && cleanCandidateName.length >= 2;
+      const hasValidTileName = !isGenericName(name) && name.length >= 2;
       // Keep explicit call tiles even when a muted member uses Messenger's default grey SVG silhouette (no <img>)
       if (!imgUrl && !vidInfo.stream && !(isExplicitTile && hasValidTileName)) return;
 
       processedTiles.push(tile);
-      const isMuted = lower.includes('muted') || Boolean(tile.querySelector('[aria-label*="muted" i], [aria-label*="mic off" i], [aria-label*="microphone off" i], [data-icon="mic-off"]'));
-      const isSpeaking = lower.includes('speaking') || lower.includes('talking');
+      const isMuted = rawMeta.includes('muted') || rawMeta.includes('mic off') || rawMeta.includes('microphone off') || Boolean(tile.querySelector('[aria-label*="muted" i], [aria-label*="mic off" i], [aria-label*="microphone off" i], [data-icon="mic-off"]'));
+      const isSpeaking = rawMeta.includes('speaking') || rawMeta.includes('talking');
       addParticipant(name, imgUrl, isMuted, isSpeaking, tile, vidInfo.stream, vidInfo.mirrored, vidInfo.isScreen);
     });
 
@@ -1428,26 +1488,35 @@
       '<div class="hm-video-badge">LIVE</div>' +
       '<div class="hm-muted-badge">🔇</div>' +
       '<div class="hm-tile-inner"><div class="hm-avatar-box"><div class="hm-avatar-wrap"><div class="hm-avatar-circle">' +
-        '<img class="hm-avatar-img" alt=""><span class="hm-avatar-initial"></span>' +
+        '<img class="hm-avatar-img" alt="">' +
+        '<svg class="hm-avatar-silhouette" viewBox="0 0 64 64" aria-hidden="true">' +
+          '<circle cx="32" cy="24" r="12" fill="#6b7280"></circle>' +
+          '<path d="M12 58c2.5-16 37.5-16 40 0" fill="#6b7280"></path>' +
+        '</svg>' +
+        '<span class="hm-avatar-initial"></span>' +
       '</div></div></div></div>' +
       '<div class="hm-tile-footer"><div class="hm-tile-name"></div>' +
         '<button class="hm-tile-dots-btn" type="button" aria-label="Admin options">⋮</button>' +
       '</div>';
     const bgImg = tile.querySelector('.hm-tile-bg-img');
     const avImg = tile.querySelector('.hm-avatar-img');
-    const avInit = tile.querySelector('.hm-avatar-initial');
+    const avSil = tile.querySelector('.hm-avatar-silhouette');
     if (bgImg) {
       bgImg.addEventListener('error', () => {
         const fb = bgImg.dataset.fallback || '';
         if (fb && bgImg.src !== fb) { bgImg.dataset.fallback = ''; bgImg.src = fb; }
-        else { bgImg.style.display = 'none'; }
+        else { bgImg.style.display = 'none'; tile.classList.add('hm-no-avatar'); }
       });
     }
     if (avImg) {
       avImg.addEventListener('error', () => {
         const fb = avImg.dataset.fallback || '';
         if (fb && avImg.src !== fb) { avImg.dataset.fallback = ''; avImg.src = fb; }
-        else { avImg.style.display = 'none'; if (avInit) avInit.style.display = 'block'; }
+        else {
+          avImg.style.display = 'none';
+          if (avSil) avSil.style.display = 'block';
+          tile.classList.add('hm-no-avatar');
+        }
       });
     }
     tile.querySelector('.hm-tile-dots-btn').addEventListener('click', (e) => {
@@ -1484,21 +1553,25 @@
     const bgWrap = tile.querySelector('.hm-tile-bg');
     const bgImg = tile.querySelector('.hm-tile-bg-img');
     const avImg = tile.querySelector('.hm-avatar-img');
+    const avSil = tile.querySelector('.hm-avatar-silhouette');
     const avInit = tile.querySelector('.hm-avatar-initial');
-    if (avInit) avInit.textContent = (p.name || 'M').charAt(0).toUpperCase();
+    if (avInit) { avInit.textContent = (p.name || 'M').charAt(0).toUpperCase(); avInit.style.display = 'none'; }
     if (urlInfo.primary) {
+      tile.classList.remove('hm-no-avatar');
       if (tile.dataset.avatarRaw !== urlInfo.fallback) {
         tile.dataset.avatarRaw = urlInfo.fallback;
         if (bgWrap) bgWrap.style.backgroundImage = 'url("' + urlInfo.primary.replace(/"/g, '%22') + '")';
         if (bgImg) { bgImg.dataset.fallback = urlInfo.fallback || ''; bgImg.style.display = 'block'; bgImg.src = urlInfo.primary; }
-        if (avImg && avInit) { avImg.dataset.fallback = urlInfo.fallback || ''; avImg.style.display = 'block'; avInit.style.display = 'none'; avImg.src = urlInfo.primary; }
+        if (avImg) { avImg.dataset.fallback = urlInfo.fallback || ''; avImg.style.display = 'block'; avImg.src = urlInfo.primary; }
+        if (avSil) avSil.style.display = 'none';
       }
     } else {
       tile.dataset.avatarRaw = '';
+      tile.classList.add('hm-no-avatar');
       if (bgWrap) bgWrap.style.backgroundImage = 'none';
       if (bgImg) bgImg.style.display = 'none';
       if (avImg) avImg.style.display = 'none';
-      if (avInit) avInit.style.display = 'block';
+      if (avSil) avSil.style.display = 'block';
     }
   }
 
@@ -1526,7 +1599,7 @@
         const info = buildHighResUrlInfo(list[0].avatar);
         singleBg.style.backgroundImage = 'url("' + info.primary.replace(/"/g, '%22') + '")';
       } else {
-        singleBg.style.backgroundImage = 'none';
+        singleBg.style.backgroundImage = 'linear-gradient(180deg, #9ca3af 0%, #6b7280 58%, #20242a 100%)';
       }
     }
 
