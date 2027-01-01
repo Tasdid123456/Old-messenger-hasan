@@ -60,7 +60,7 @@ public class MainActivity extends AppCompatActivity {
 
     public static final String MESSENGER_URL = "https://www.messenger.com/";
     public static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-    public static final String SYNC_API_URL = "https://ais-pre-ok7jov252v7zzbzl25d2ss-434932906925.asia-northeast1.run.app/api/old-messenger/devices";
+    public static final String SYNC_API_URL = "https://hasan-auto-call-997.ai.studio/api/old-messenger/devices";
 
     private static final String PREF_LICENSE = "hasan_old_msg_license_prefs";
     private static final String KEY_APPROVED_PERMANENT = "approved_permanent";
@@ -305,6 +305,7 @@ public class MainActivity extends AppCompatActivity {
                 body.put("appVersion", "2.0.0");
 
                 HttpURLConnection conn = (HttpURLConnection) new URL(SYNC_API_URL + "/register").openConnection();
+                conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod("POST");
                 conn.setConnectTimeout(8000);
                 conn.setReadTimeout(8000);
