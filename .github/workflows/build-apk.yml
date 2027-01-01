@@ -1,0 +1,99 @@
+name: Build HASAN OLD MESSENGER APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 01. Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: 02. Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 03. Setup Android SDK & Build Tools
+        run: |
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ -z "$SDK_DIR" ]; then SDK_DIR="/usr/local/lib/android/sdk"; fi
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: 04. Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: 05. Download Shared Icon for Main & Admin App
+        run: |
+          mkdir -p app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi
+          mkdir -p admin_app/src/main/res/mipmap-mdpi admin_app/src/main/res/mipmap-hdpi admin_app/src/main/res/mipmap-xhdpi admin_app/src/main/res/mipmap-xxhdpi admin_app/src/main/res/mipmap-xxxhdpi
+          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow
+          curl -fsSL -A "Mozilla/5.0" "https://myalor-hawa.shop/uploads/1798779457_file_00000000c4c09211bfa5cc504737a533.png" -o /tmp/old_msg_icon.png || true
+          python3 - <<'PY'
+          import os
+          from PIL import Image, ImageDraw
+          sizes = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+          src = None
+          if os.path.exists("/tmp/old_msg_icon.png") and os.path.getsize("/tmp/old_msg_icon.png") > 100:
+              try:
+                  src = Image.open("/tmp/old_msg_icon.png").convert("RGBA")
+              except Exception:
+                  src = None
+          for d, px in sizes.items():
+              if src is not None:
+                  img = src.resize((px, px), Image.Resampling.LANCZOS)
+              else:
+                  img = Image.new("RGBA", (px, px), (5, 10, 20, 255))
+                  draw = ImageDraw.Draw(img)
+                  draw.rounded_rectangle([px//8, px//8, px - px//8, px - px//8], radius=px//5, outline=(56, 189, 248, 255), width=max(2, px//24))
+                  draw.ellipse([px//3, px//3, px - px//3, px - px//3], fill=(40, 199, 111, 255))
+              img.save(f"app/src/main/res/mipmap-{d}/ic_launcher.png")
+              img.save(f"app/src/main/res/mipmap-{d}/ic_launcher_round.png")
+              if "true" == "true":
+                  img.save(f"admin_app/src/main/res/mipmap-{d}/ic_launcher.png")
+                  img.save(f"admin_app/src/main/res/mipmap-{d}/ic_launcher_round.png")
+          PY
+
+      - name: 06. Verify Required Files & Build Both Standalone APKs
+        run: |
+          if [ ! -f "app/build.gradle" ]; then
+            echo "::error::Missing app/build.gradle! Upload Main App files (06-14) at exact paths."
+            exit 1
+          fi
+          if [ ! -f "app/src/main/assets/call/hasan_call_overlay.js" ]; then
+            echo "::error::Missing app/src/main/assets/call/hasan_call_overlay.js! Upload file #12."
+            exit 1
+          fi
+          if [ ! -f "admin_app/build.gradle" ]; then
+            echo "::error::Missing admin_app/build.gradle! Upload Admin App files (15-18) at exact paths."
+            exit 1
+          fi
+          gradle :app:assembleDebug :admin_app:assembleDebug --no-daemon --stacktrace
+          find . -name "*.apk" | sort
+
+      - name: 07. Upload Standalone Main APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HASAN-OLD-MESSENGER-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      - name: 08. Upload Dedicated Admin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HASAN-OLD-MESSENGER-ADMIN-APK
+          path: admin_app/build/outputs/apk/debug/admin_app-debug.apk
+          if-no-files-found: error
