@@ -2,10 +2,12 @@ package com.hasan.oldmessenger;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -17,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -91,6 +94,7 @@ public class MainActivity extends AppCompatActivity {
         webView = new WebView(this);
         webView.setBackgroundColor(Color.BLACK);
         sessionManager.configurePersistentWebView(webView, DESKTOP_UA);
+        webView.addJavascriptInterface(new HasanAndroidBridge(), "Android");
 
         offlineBanner = new TextView(this);
         offlineBanner.setText("Offline · Messenger Login Saved — Auto-sync when online");
@@ -167,7 +171,7 @@ public class MainActivity extends AppCompatActivity {
                 if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
                     String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
                     // Keep Messenger & Facebook auth/2FA flows strictly inside the SAME persistent WebView
-                    if (host.contains("messenger.com") || host.contains("facebook.com") || host.contains("fbcdn.net")) {
+                    if (host.contains("messenger.com") || host.contains("facebook.com") || host.contains("fbcdn.net") || host.equals("m.me")) {
                         return false;
                     }
                     try {
@@ -190,6 +194,11 @@ public class MainActivity extends AppCompatActivity {
                 super.onPageFinished(view, url);
                 injectOverlay(view);
                 sessionManager.recordUrlAndFlush(url);
+                // If Facebook login finishes on the Facebook feed/home instead of returning to Messenger,
+                // send the user directly to the Messenger chat list (never touching login/2FA/checkpoint pages).
+                if (url != null && shouldReturnToMessengerHome(url)) {
+                    view.loadUrl(MESSENGER_URL);
+                }
             }
 
             @Override
@@ -231,6 +240,42 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
         });
+    }
+
+    private boolean shouldReturnToMessengerHome(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            if (!host.endsWith("facebook.com")) return false;
+            String path = uri.getPath() == null ? "/" : uri.getPath().toLowerCase();
+            String full = url.toLowerCase();
+            if (full.contains("login") || full.contains("checkpoint") || full.contains("two_step")
+                || full.contains("two_factor") || full.contains("recover") || full.contains("confirm")
+                || full.contains("verify") || full.contains("security") || full.contains("dialog")
+                || full.contains("oauth") || full.contains("consent") || full.contains("privacy")
+                || full.contains("r.php") || full.contains("device-based") || full.contains("auth")) {
+                return false;
+            }
+            return sessionManager.hasSavedLoginSession()
+                && ("/".equals(path) || path.isEmpty() || "/home.php".equals(path));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private class HasanAndroidBridge {
+        @JavascriptInterface
+        public void setSpeakerphoneOn(final boolean on) {
+            runOnUiThread(() -> {
+                try {
+                    AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (am != null) {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        am.setSpeakerphoneOn(on);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
     }
 
     private void injectOverlay(WebView view) {
