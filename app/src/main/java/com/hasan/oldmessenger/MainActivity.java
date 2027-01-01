@@ -45,7 +45,9 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -152,10 +154,15 @@ public class MainActivity extends AppCompatActivity {
         if (callOverlayScript == null || callOverlayScript.trim().isEmpty()) return;
         try {
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                Set<String> allowedOrigins = new HashSet<>(Arrays.asList(
+                    "https://www.messenger.com",
+                    "https://www.facebook.com",
+                    "https://m.facebook.com"
+                ));
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
                     wrapSafeOverlay(callOverlayScript),
-                    Collections.singleton("https://www.messenger.com")
+                    allowedOrigins
                 );
             }
         } catch (Exception ignored) {}
@@ -193,6 +200,7 @@ public class MainActivity extends AppCompatActivity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 injectOverlay(view);
+                handler.postDelayed(() -> injectOverlay(view), 1200L);
                 sessionManager.recordUrlAndFlush(url);
                 // If Facebook login finishes on the Facebook feed/home instead of returning to Messenger,
                 // send the user directly to the Messenger chat list (never touching login/2FA/checkpoint pages).
@@ -284,7 +292,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private String wrapSafeOverlay(String js) {
-        return "(function(){try{" + js + "\n}catch(__err){try{console.warn('OLD_MSG_OVERLAY',__err);}catch(_){}}})();";
+        return "(function(){try{" + js + "\n}catch(__err){try{console.error('OLD_MSG_OVERLAY',__err);}catch(_){}}})();";
     }
 
     private String readAsset(String assetPath) {
