@@ -149,35 +149,116 @@ public class MainActivity extends AppCompatActivity {
 
     private void showStartupErrorScreen(Throwable err) {
         try {
+            String fullMsg = (err != null && err.getMessage() != null ? err.getMessage() : "")
+                + " " + android.util.Log.getStackTraceString(err);
+            boolean isMissingWebView = fullMsg.contains("MissingWebViewPackageException")
+                || fullMsg.contains("No WebView installed")
+                || fullMsg.contains("Failed to load WebView provider");
+
             android.widget.ScrollView scroll = new android.widget.ScrollView(this);
             scroll.setBackgroundColor(Color.parseColor("#04070E"));
             android.widget.LinearLayout box = new android.widget.LinearLayout(this);
             box.setOrientation(android.widget.LinearLayout.VERTICAL);
-            box.setPadding(48, 96, 48, 64);
+            box.setPadding(52, 96, 52, 64);
 
             TextView t = new TextView(this);
-            t.setText("Main App Startup Error");
-            t.setTextColor(Color.parseColor("#F87171"));
-            t.setTextSize(19f);
+            t.setText(isMissingWebView ? "Android System WebView চালু নেই!" : "Main App Startup Error");
+            t.setTextColor(Color.parseColor(isMissingWebView ? "#FBBF24" : "#F87171"));
+            t.setTextSize(20f);
+            t.setGravity(Gravity.CENTER);
 
             TextView msg = new TextView(this);
-            String trace = android.util.Log.getStackTraceString(err);
-            msg.setText("Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\nDevice: "
-                + Build.MANUFACTURER + " " + Build.MODEL + "\n\n"
-                + (err != null ? err.getClass().getName() + ": " + err.getMessage() : "Unknown error")
-                + "\n\n" + (trace != null && trace.length() > 1400 ? trace.substring(0, 1400) : trace));
+            if (isMissingWebView) {
+                msg.setText("আপনার ফোনে (" + Build.MANUFACTURER + " " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ") "
+                    + "Android System WebView বন্ধ (Disabled) বা আপডেট করা নেই — তাই অ্যাপটি চালু হতে পারছে না।\n\n"
+                    + "সমাধান (মাত্র ১ মিনিট):\n"
+                    + "১) নিচের সবুজ বাটনে চাপ দিয়ে Google Play Store থেকে Android System WebView Enable / Update করুন।\n"
+                    + "২) অথবা Settings → Apps → Android System WebView গিয়ে Enable দিন।\n"
+                    + "৩) এরপর নিচের RETRY বাটনে চাপ দিন।");
+                msg.setTextSize(14f);
+            } else {
+                String trace = android.util.Log.getStackTraceString(err);
+                msg.setText("Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\nDevice: "
+                    + Build.MANUFACTURER + " " + Build.MODEL + "\n\n"
+                    + (err != null ? err.getClass().getName() + ": " + err.getMessage() : "Unknown error")
+                    + "\n\n" + (trace != null && trace.length() > 1400 ? trace.substring(0, 1400) : trace));
+                msg.setTextSize(12f);
+                msg.setTextIsSelectable(true);
+            }
             msg.setTextColor(Color.parseColor("#E2E8F0"));
-            msg.setTextSize(12f);
-            msg.setPadding(0, 24, 0, 32);
-            msg.setTextIsSelectable(true);
-
-            android.widget.Button retry = new android.widget.Button(this);
-            retry.setText("RETRY");
-            retry.setOnClickListener(v -> recreate());
+            msg.setPadding(0, 28, 0, 36);
 
             box.addView(t);
             box.addView(msg);
+
+            if (isMissingWebView) {
+                android.widget.Button playBtn = new android.widget.Button(this);
+                playBtn.setText("Play Store-এ WebView Enable / Update করুন");
+                playBtn.setAllCaps(false);
+                playBtn.setTextColor(Color.WHITE);
+                playBtn.setBackgroundColor(Color.parseColor("#16A34A"));
+                playBtn.setOnClickListener(v -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.google.android.webview")));
+                    } catch (Throwable e1) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=com.google.android.webview")));
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                box.addView(playBtn);
+
+                android.widget.Button settingsBtn = new android.widget.Button(this);
+                settingsBtn.setText("Settings → Apps (WebView Enable)");
+                settingsBtn.setAllCaps(false);
+                settingsBtn.setTextColor(Color.WHITE);
+                settingsBtn.setBackgroundColor(Color.parseColor("#0284C7"));
+                android.widget.LinearLayout.LayoutParams sp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                sp.setMargins(0, 18, 0, 0);
+                settingsBtn.setLayoutParams(sp);
+                settingsBtn.setOnClickListener(v -> {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.google.android.webview"));
+                        startActivity(i);
+                    } catch (Throwable e1) {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_APPLICATION_SETTINGS));
+                        } catch (Throwable ignored) {}
+                    }
+                });
+                box.addView(settingsBtn);
+
+                android.widget.Button devBtn = new android.widget.Button(this);
+                devBtn.setText("Google Chrome-এ এখনই Messenger খুলুন");
+                devBtn.setAllCaps(false);
+                devBtn.setTextColor(Color.WHITE);
+                devBtn.setBackgroundColor(Color.parseColor("#334155"));
+                android.widget.LinearLayout.LayoutParams dp = new android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                dp.setMargins(0, 18, 0, 0);
+                devBtn.setLayoutParams(dp);
+                devBtn.setOnClickListener(v -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(MESSENGER_URL)));
+                    } catch (Throwable ignored) {}
+                });
+                box.addView(devBtn);
+            }
+
+            android.widget.Button retry = new android.widget.Button(this);
+            retry.setText("RETRY");
+            retry.setAllCaps(false);
+            android.widget.LinearLayout.LayoutParams rp = new android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            rp.setMargins(0, 24, 0, 0);
+            retry.setLayoutParams(rp);
+            retry.setOnClickListener(v -> recreate());
             box.addView(retry);
+
             scroll.addView(box);
             setContentView(scroll);
         } catch (Throwable ignored) {}
@@ -552,8 +633,29 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private final Runnable liveStatusPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (sessionManager != null && sessionManager.isOnline()) {
+                reRegisterDeviceQuietly();
+            }
+            handler.postDelayed(this, 15000L);
+        }
+    };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        handler.removeCallbacks(liveStatusPollRunnable);
+        if (sessionManager != null && sessionManager.isOnline()) {
+            reRegisterDeviceQuietly();
+        }
+        handler.postDelayed(liveStatusPollRunnable, 15000L);
+    }
+
     @Override
     protected void onPause() {
+        handler.removeCallbacks(liveStatusPollRunnable);
         try {
             if (sessionManager != null) sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
             CookieManager.getInstance().flush();
@@ -563,6 +665,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onStop() {
+        handler.removeCallbacks(liveStatusPollRunnable);
         try {
             if (sessionManager != null) sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
             CookieManager.getInstance().flush();
@@ -572,6 +675,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacks(liveStatusPollRunnable);
         try {
             if (sessionManager != null) {
                 sessionManager.stopPeriodicFlush();
