@@ -139,7 +139,9 @@ public class MainActivity extends AppCompatActivity {
         sessionManager.startPeriodicFlush(webView);
         sessionManager.registerNetworkListener(this::handleNetworkStateChanged);
 
-        startKeepAliveService();
+        if (hasRecordAudioPermission()) {
+            startKeepAliveService();
+        }
         reRegisterDeviceQuietly();
     }
 
@@ -170,7 +172,7 @@ public class MainActivity extends AppCompatActivity {
                     allowedOrigins
                 );
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     private void setupWebViewClients() {
@@ -384,7 +386,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean hasRecordAudioPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MEDIA && hasRecordAudioPermission()) {
+            startKeepAliveService();
+        }
+    }
+
     private void startKeepAliveService() {
+        if (!hasRecordAudioPermission()) return;
         try {
             Intent svc = new Intent(this, MessengerKeepAliveService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -392,7 +408,7 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 startService(svc);
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     private void reRegisterDeviceQuietly() {
