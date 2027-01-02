@@ -2,10 +2,12 @@ package com.hasan.oldmessenger;
 
 import android.Manifest;
 import android.annotation.SuppressLint;
+import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -15,6 +17,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.provider.Settings;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -81,6 +84,8 @@ public class MainActivity extends AppCompatActivity {
     private MessengerSessionManager sessionManager;
     private String callOverlayScript = "";
     private boolean lastOnlineState = true;
+    private volatile boolean isInActiveCall = false;
+    private boolean isInPipMode = false;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -284,6 +289,52 @@ public class MainActivity extends AppCompatActivity {
                 } catch (Exception ignored) {}
             });
         }
+
+        @JavascriptInterface
+        public void setCallActive(final boolean active) {
+            isInActiveCall = active;
+            runOnUiThread(() -> {
+                if (active) {
+                    startKeepAliveService();
+                }
+                updatePipAutoEnterParams(active);
+            });
+        }
+
+        @JavascriptInterface
+        public void enterCallPip() {
+            runOnUiThread(() -> enterCallPipIfSupported());
+        }
+    }
+
+    private boolean supportsPip() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE);
+    }
+
+    private PictureInPictureParams buildCallPipParams(boolean autoEnter) {
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+            .setAspectRatio(new Rational(3, 4));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter);
+        }
+        return builder.build();
+    }
+
+    private void updatePipAutoEnterParams(boolean active) {
+        if (!supportsPip()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                setPictureInPictureParams(buildCallPipParams(active));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void enterCallPipIfSupported() {
+        if (!supportsPip() || !isInActiveCall || isInPipMode) return;
+        try {
+            enterPictureInPictureMode(buildCallPipParams(true));
+        } catch (Exception ignored) {}
     }
 
     private void injectOverlay(WebView view) {
@@ -404,7 +455,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        // Pressing phone Home button during an active call keeps the live call list floating in PiP
+        if (isInActiveCall && supportsPip()) {
+            enterCallPipIfSupported();
+        }
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
+        isInPipMode = isInPictureInPictureMode;
+        if (offlineBanner != null && isInPictureInPictureMode) {
+            offlineBanner.setVisibility(View.GONE);
+        }
+        if (webView != null) {
+            final String js = "try{if(window.__HASAN_SET_PIP_MODE__)window.__HASAN_SET_PIP_MODE__("
+                + (isInPictureInPictureMode ? "true" : "false")
+                + ");}catch(_){}";
+            webView.evaluateJavascript(js, null);
+        }
+    }
+
+    @Override
     public void onBackPressed() {
+        if (isInActiveCall && supportsPip()) {
+            enterCallPipIfSupported();
+            return;
+        }
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
