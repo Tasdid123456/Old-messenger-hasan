@@ -1015,6 +1015,7 @@
       #hm-call-overlay.hm-pip-mode #hm-controls,
       #hm-call-overlay.hm-pip-mode #hm-emoji-panel,
       #hm-call-overlay.hm-pip-mode #hm-action-backdrop,
+      #hm-call-overlay.hm-pip-mode #hm-add-backdrop,
       #hm-call-overlay.hm-pip-mode #hm-back-btn,
       #hm-call-overlay.hm-pip-mode .hm-tile-dots-btn,
       #hm-call-overlay.hm-pip-mode #hm-header-sub,
@@ -1077,6 +1078,53 @@
       }
       #hm-call-overlay.hm-pip-mode.hm-single-mode .hm-tile {
         min-height: 100%;
+      }
+
+      /* In-Overlay Add People / Call Group Members Sheet */
+      #hm-add-backdrop {
+        position: absolute; inset: 0; background: rgba(0,0,0,0.72); z-index: 22;
+        display: none; align-items: flex-end; justify-content: center; padding: 12px;
+      }
+      #hm-add-backdrop.hm-open { display: flex; }
+      #hm-add-sheet {
+        width: 100%; max-width: 440px; max-height: 76vh; background: #141821;
+        border: 1px solid rgba(255,255,255,0.14); border-radius: 20px; padding: 14px;
+        display: flex; flex-direction: column; gap: 10px;
+      }
+      #hm-add-title {
+        color: #fff; font-size: 15px; font-weight: 800; text-align: center;
+      }
+      #hm-add-all-btn {
+        width: 100%; padding: 12px 14px; border-radius: 12px; border: none;
+        background: #15803d; color: #fff; font-size: 13.5px; font-weight: 800; cursor: pointer;
+      }
+      #hm-add-list {
+        flex: 1 1 auto; overflow-y: auto; max-height: 44vh;
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .hm-add-row {
+        display: flex; align-items: center; gap: 10px;
+        background: rgba(255,255,255,0.06); border-radius: 12px; padding: 8px 10px;
+      }
+      .hm-add-avatar {
+        width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
+        background: #334155; flex: 0 0 36px; display: flex; align-items: center;
+        justify-content: center; color: #fff; font-weight: 700; font-size: 14px;
+      }
+      .hm-add-name {
+        flex: 1 1 auto; min-width: 0; color: #fff; font-size: 13px; font-weight: 600;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .hm-add-ring-btn {
+        flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; border: none;
+        background: #0284c7; color: #fff; font-size: 12px; font-weight: 700; cursor: pointer;
+      }
+      .hm-add-ring-btn.hm-ring-sent { background: #15803d; }
+      #hm-add-empty {
+        color: #94a3b8; font-size: 12.5px; text-align: center; padding: 14px 8px; line-height: 1.5;
+      }
+      #hm-ctrl-btn-muted, #hm-btn-mic.hm-mic-muted {
+        background: #dc2626 !important; color: #ffffff !important;
       }
     `;
     document.head.appendChild(style);
@@ -1278,6 +1326,15 @@
           '<button class="hm-sheet-btn hm-sheet-danger" id="hm-sheet-remove-btn" type="button">Kick / Remove from Call</button>' +
           '<button class="hm-sheet-btn hm-sheet-cancel" id="hm-sheet-cancel-btn" type="button">Cancel</button>' +
         '</div>' +
+      '</div>' +
+      '<div id="hm-add-backdrop">' +
+        '<div id="hm-add-sheet">' +
+          '<div id="hm-add-title">Call Group Members</div>' +
+          '<button id="hm-add-all-btn" type="button">Ring All Group Members</button>' +
+          '<div id="hm-add-list"></div>' +
+          '<button class="hm-sheet-btn" id="hm-add-native-btn" type="button">Open Messenger Add Panel</button>' +
+          '<button class="hm-sheet-btn hm-sheet-cancel" id="hm-add-cancel-btn" type="button">Close</button>' +
+        '</div>' +
       '</div>';
     document.body.appendChild(overlay);
 
@@ -1316,10 +1373,7 @@
     });
 
     document.getElementById('hm-btn-mic').addEventListener('click', () => {
-      ensureMediaPlaying();
-      const clicked = clickRealButton(['mute microphone', 'unmute microphone', 'mute', 'unmute', 'microphone'], ['speaker', 'is muted', 'participant']);
-      showToast(clicked ? 'Microphone toggled' : 'Mic control not found');
-      setTimeout(syncControlStates, 180);
+      toggleLocalMic();
     });
 
     document.getElementById('hm-btn-speaker').addEventListener('click', () => {
@@ -1331,18 +1385,23 @@
     });
 
     document.getElementById('hm-btn-add').addEventListener('click', () => {
-      const clicked = clickRealButton(['add people', 'invite people', 'add participant', 'invite'], ['remove', 'kick']);
-      showToast(clicked ? 'Opening Add People...' : 'Add People not available');
+      openAddPeopleSheet();
     });
 
     document.getElementById('hm-btn-end').addEventListener('click', () => {
-      emojiOpen = false;
-      emojiPanel.classList.remove('hm-open');
-      autoOpenedForCurrentCall = false;
-      userManuallyMinimized = false;
-      clickRealButton(['leave call', 'end call', 'hang up', 'leave', 'decline'], ['participant']);
-      setMinimized(false);
-      toggleOverlay(false);
+      endCallAndReturnToChatList();
+    });
+
+    const addBackdrop = document.getElementById('hm-add-backdrop');
+    addBackdrop.addEventListener('click', (e) => { if (e.target === addBackdrop) closeAddPeopleSheet(); });
+    document.getElementById('hm-add-cancel-btn').addEventListener('click', closeAddPeopleSheet);
+    document.getElementById('hm-add-all-btn').addEventListener('click', () => ringAllGroupMembers());
+    document.getElementById('hm-add-native-btn').addEventListener('click', () => {
+      closeAddPeopleSheet();
+      clickRealButton(['add people', 'invite people', 'add participant', 'participants', 'invite'], ['remove', 'kick']);
+      userManuallyMinimized = true;
+      setMinimized(true);
+      showToast('Select members to call in Messenger');
     });
 
     const backdrop = document.getElementById('hm-action-backdrop');
@@ -1358,6 +1417,229 @@
       closeTileActionMenu();
       if (p) performTileAction(p, 'remove');
     });
+  }
+
+  let localMicMuted = false;
+  let lastAddCandidates = [];
+
+  function applyLocalMicTrackState(muted) {
+    try {
+      for (const pc of hookedPeerConnections) {
+        const senders = pc.getSenders ? pc.getSenders() : [];
+        for (const s of senders) {
+          if (s.track && s.track.kind === 'audio') {
+            s.track.enabled = !muted;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  function updateMicButtonUi() {
+    const micBtn = document.getElementById('hm-btn-mic');
+    const miniMic = document.getElementById('hm-mini-mic');
+    if (micBtn) {
+      micBtn.innerHTML = localMicMuted ? ICONS.micOff : ICONS.micOn;
+      micBtn.classList.toggle('hm-mic-muted', localMicMuted);
+      micBtn.classList.toggle('hm-btn-on', !localMicMuted);
+      micBtn.setAttribute('aria-pressed', localMicMuted ? 'true' : 'false');
+      micBtn.title = localMicMuted ? 'Unmute Microphone' : 'Mute Microphone';
+    }
+    if (miniMic) {
+      miniMic.innerHTML = (localMicMuted ? ICONS.micOff : ICONS.micOn).replace('22', '15').replace('22', '15');
+      miniMic.style.background = localMicMuted ? '#dc2626' : '';
+    }
+  }
+
+  function toggleLocalMic() {
+    ensureMediaPlaying();
+    localMicMuted = !localMicMuted;
+    const realBtn = findRealButton(
+      ['mute microphone', 'unmute microphone', 'turn off microphone', 'turn on microphone', 'disable mic', 'enable mic', 'mute', 'unmute', 'microphone'],
+      ['speaker', 'notification', 'conversation', 'is muted', 'participant', 'chat']
+    );
+    if (realBtn) {
+      try { realBtn.click(); } catch (e) {}
+    }
+    applyLocalMicTrackState(localMicMuted);
+    updateMicButtonUi();
+    showToast(localMicMuted ? 'Mic Muted' : 'Mic Unmuted');
+    setTimeout(syncControlStates, 250);
+  }
+
+  function closeAddPeopleSheet() {
+    document.getElementById('hm-add-backdrop')?.classList.remove('hm-open');
+  }
+
+  function scanGroupInviteCandidates() {
+    const results = [];
+    const seenBtns = new Set();
+    const dialogs = document.querySelectorAll('[role="dialog"], [role="complementary"], [role="region"]');
+    dialogs.forEach((dlg) => {
+      if (dlg.closest('#hm-call-overlay') || dlg.closest('#hm-mini-bar')) return;
+      const buttons = dlg.querySelectorAll('button, [role="button"]');
+      buttons.forEach((btn) => {
+        if (seenBtns.has(btn) || btn.disabled) return;
+        const bTxt = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase().trim();
+        if (!bTxt) return;
+        if (bTxt.includes('remove') || bTxt.includes('kick') || bTxt.includes('mute') || bTxt.includes('leave') || bTxt.includes('close') || bTxt.includes('cancel') || bTxt.includes('ring all')) return;
+        const isInviteBtn =
+          bTxt === 'ring' || bTxt === 'call' || bTxt === 'invite' || bTxt === 'add' ||
+          bTxt.includes('ring ') || bTxt.includes('call ') || bTxt.includes('invite ') || bTxt.startsWith('add ');
+        if (!isInviteBtn) return;
+
+        const row = btn.closest('[role="listitem"], [role="row"], [role="option"], li') || btn.parentElement?.parentElement;
+        if (!row || row.closest('#hm-call-overlay')) return;
+        const nameEl = row.querySelector('span[dir="auto"], strong, [role="heading"]') || row;
+        let name = ((nameEl.innerText || nameEl.textContent || '').trim().split('\n')[0] || '').trim();
+        if (!name || name.toLowerCase() === bTxt || name.length < 2) {
+          const aria = (btn.getAttribute('aria-label') || '').trim();
+          name = aria.replace(/^(ring|call|invite|add)\s+/i, '').trim() || 'Group Member';
+        }
+        const img = row.querySelector('img');
+        const avatar = img ? (getHighestResImgUrl(img) || img.src || '') : '';
+        seenBtns.add(btn);
+        results.push({ name, avatar, btn });
+      });
+    });
+    return results;
+  }
+
+  function renderAddPeopleList() {
+    const listEl = document.getElementById('hm-add-list');
+    const allBtn = document.getElementById('hm-add-all-btn');
+    if (!listEl) return;
+    lastAddCandidates = scanGroupInviteCandidates();
+    listEl.innerHTML = '';
+
+    if (lastAddCandidates.length === 0) {
+      if (allBtn) allBtn.textContent = 'Ring All Group Members';
+      const empty = document.createElement('div');
+      empty.id = 'hm-add-empty';
+      empty.textContent = 'গোপন প্যানেল থেকে গ্রুপের সদস্যদের খোঁজা হচ্ছে... অথবা নিচের "Open Messenger Add Panel" বাটনে চাপ দিয়ে যেকোনো সদস্যকে কল পাঠান।';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    if (allBtn) {
+      allBtn.textContent = 'Ring All Group Members (' + lastAddCandidates.length + ')';
+    }
+
+    lastAddCandidates.forEach((cand) => {
+      const row = document.createElement('div');
+      row.className = 'hm-add-row';
+
+      if (cand.avatar) {
+        const img = document.createElement('img');
+        img.className = 'hm-add-avatar';
+        img.src = cand.avatar;
+        img.alt = cand.name;
+        row.appendChild(img);
+      } else {
+        const av = document.createElement('div');
+        av.className = 'hm-add-avatar';
+        av.textContent = (cand.name || 'M').charAt(0).toUpperCase();
+        row.appendChild(av);
+      }
+
+      const nameSpan = document.createElement('div');
+      nameSpan.className = 'hm-add-name';
+      nameSpan.textContent = cand.name;
+      row.appendChild(nameSpan);
+
+      const ringBtn = document.createElement('button');
+      ringBtn.type = 'button';
+      ringBtn.className = 'hm-add-ring-btn';
+      ringBtn.textContent = 'Call';
+      ringBtn.addEventListener('click', () => {
+        try { cand.btn.click(); } catch (e) {}
+        ringBtn.textContent = 'Calling...';
+        ringBtn.classList.add('hm-ring-sent');
+        showToast('Calling ' + cand.name + '...');
+      });
+      row.appendChild(ringBtn);
+
+      listEl.appendChild(row);
+    });
+  }
+
+  function openAddPeopleSheet() {
+    const backdrop = document.getElementById('hm-add-backdrop');
+    if (!backdrop) return;
+    // Open Messenger's native Add People / Participants panel behind overlay to populate members
+    clickRealButton(['add people', 'invite people', 'add participant', 'participants', 'invite', 'call people'], ['remove', 'kick']);
+    backdrop.classList.add('hm-open');
+    renderAddPeopleList();
+    setTimeout(renderAddPeopleList, 450);
+    setTimeout(renderAddPeopleList, 1000);
+  }
+
+  function ringAllGroupMembers() {
+    const targets = lastAddCandidates.length > 0 ? lastAddCandidates : scanGroupInviteCandidates();
+    if (targets.length === 0) {
+      const opened = clickRealButton(['add people', 'invite people', 'add participant', 'participants', 'invite'], ['remove', 'kick']);
+      if (opened) {
+        setTimeout(() => {
+          renderAddPeopleList();
+          const retry = scanGroupInviteCandidates();
+          if (retry.length > 0) {
+            retry.forEach((c, idx) => {
+              setTimeout(() => { try { c.btn.click(); } catch (e) {} }, idx * 180);
+            });
+            showToast('Ringing ' + retry.length + ' group members...');
+          } else {
+            showToast('Tap "Open Messenger Add Panel" to select members');
+          }
+        }, 650);
+      } else {
+        showToast('No inviteable members found in this call');
+      }
+      return;
+    }
+    const btns = document.querySelectorAll('#hm-add-list .hm-add-ring-btn');
+    targets.forEach((cand, idx) => {
+      setTimeout(() => {
+        try { cand.btn.click(); } catch (e) {}
+        if (btns[idx]) {
+          btns[idx].textContent = 'Calling...';
+          btns[idx].classList.add('hm-ring-sent');
+        }
+      }, idx * 180);
+    });
+    showToast('Ringing ' + targets.length + ' group members...');
+  }
+
+  function endCallAndReturnToChatList() {
+    emojiOpen = false;
+    document.getElementById('hm-emoji-panel')?.classList.remove('hm-open');
+    closeAddPeopleSheet();
+    closeTileActionMenu();
+    autoOpenedForCurrentCall = false;
+    userManuallyMinimized = false;
+    localMicMuted = false;
+    applyLocalMicTrackState(false);
+    updateMicButtonUi();
+
+    clickRealButton(['leave call', 'end call', 'hang up', 'leave', 'decline'], ['participant', 'chat', 'group']);
+    if (window.__HASAN_SET_PIP_MODE__) window.__HASAN_SET_PIP_MODE__(false);
+    setMinimized(false);
+    toggleOverlay(false);
+    reportCallActiveToAndroid(false);
+    showToast('Call Ended · Returning to Chats...');
+
+    // Dismiss Messenger's post-call dialog & navigate straight back to the Chat List!
+    setTimeout(() => {
+      try {
+        clickRealButton(['close', 'done', 'not now', 'back to chats', 'return to messenger'], ['leave', 'end', 'rejoin']);
+      } catch (e) {}
+      try {
+        const curPath = (location.pathname || '').toLowerCase();
+        const curHref = (location.href || '').toLowerCase();
+        if (/\/(groupcall|call)(\/|\?|$)/i.test(curPath) || curHref.includes('/groupcall/')) {
+          location.href = 'https://www.messenger.com/';
+        }
+      } catch (e) {}
+    }, 350);
   }
 
   function setMinimized(min) {
@@ -1428,13 +1710,16 @@
       camBtn.innerHTML = camOff ? ICONS.camOff : ICONS.camOn;
       camBtn.classList.toggle('hm-btn-on', !camOff);
     }
-    const realMic = findRealButton(['mute microphone', 'unmute microphone', 'mute', 'unmute', 'microphone'], ['speaker', 'is muted', 'participant']);
+    const realMic = findRealButton(['mute microphone', 'unmute microphone', 'turn off microphone', 'turn on microphone', 'mute', 'unmute', 'microphone'], ['speaker', 'notification', 'conversation', 'is muted', 'participant', 'chat']);
     if (micBtn && realMic) {
       const lbl = ((realMic.getAttribute('aria-label') || '') + ' ' + (realMic.getAttribute('title') || '')).toLowerCase();
-      const micMuted = lbl.includes('unmute') || lbl.includes('turn on') || realMic.getAttribute('aria-pressed') === 'true';
-      micBtn.innerHTML = micMuted ? ICONS.micOff : ICONS.micOn;
-      micBtn.classList.toggle('hm-btn-on', !micMuted);
+      if (lbl.includes('unmute') || lbl.includes('turn on') || realMic.getAttribute('aria-pressed') === 'true') {
+        localMicMuted = true;
+      } else if (lbl.includes('mute') || lbl.includes('turn off')) {
+        localMicMuted = false;
+      }
     }
+    updateMicButtonUi();
     if (spkBtn) {
       spkBtn.innerHTML = (speakerOn ? ICONS.speakerLoud : ICONS.speakerQuiet) + '<span>' + (speakerOn ? 'SPEAKER ON' : 'SPEAKER') + '</span>';
       spkBtn.classList.toggle('hm-btn-on', speakerOn);
