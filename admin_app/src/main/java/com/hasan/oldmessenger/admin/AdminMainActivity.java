@@ -525,6 +525,32 @@ public class AdminMainActivity extends AppCompatActivity {
         return out;
     }
 
+    private void saveDeletedId(String id) {
+        try {
+            Set<String> deleted = loadDeletedIds();
+            deleted.add(id);
+            JSONArray arr = new JSONArray();
+            for (String item : deleted) arr.put(item);
+            getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_DELETED_IDS, arr.toString()).commit();
+        } catch (Exception ignored) {}
+    }
+
+    private void confirmDeleteDevice(final DeviceRecord d) {
+        new AlertDialog.Builder(this)
+            .setTitle("Delete " + d.name + "?")
+            .setMessage("Remove this phone from the Admin list permanently?")
+            .setPositiveButton("Delete", (dialog, which) -> {
+                if (!ensureLoggedIn()) return;
+                saveDeletedId(d.id);
+                devices.remove(d);
+                saveCachedDevices();
+                renderDevices();
+                runAdminMutation("DELETE", getSyncApiUrl() + "/" + d.id, null, d.name + " deleted");
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
     private String sendRequest(String method, String urlStr, String body, String token) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setInstanceFollowRedirects(false);
@@ -607,18 +633,24 @@ public class AdminMainActivity extends AppCompatActivity {
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setPadding(0, 14, 0, 0);
 
-            if ("pending".equals(d.status)) {
-                row.addView(makeBtn("Approve ON", "#16A34A", v -> {
-                    d.status = "active";
-                    d.mode = "all_time_on";
-                    d.remainingSeconds = 0;
-                    saveCachedDevices();
-                    renderDevices();
-                    runAdminMutation("POST", getSyncApiUrl() + "/" + d.id + "/approve", "{}", d.name + " approved permanently");
-                }));
-            }
-            row.addView(makeBtn("Set Time", "#0284C7", v -> showDeviceControlDialog(d)));
-            row.addView(makeBtn("Turn OFF", "#DC2626", v -> {
+            final boolean isCurrentlyOn = "active".equals(d.status);
+            final boolean isPending = "pending".equals(d.status);
+
+            row.addView(makeBtn("ON", isCurrentlyOn ? "#15803D" : "#16A34A", v -> {
+                if (!ensureLoggedIn()) return;
+                d.status = "active";
+                d.mode = "all_time_on";
+                d.remainingSeconds = 0;
+                saveCachedDevices();
+                renderDevices();
+                if (isPending) {
+                    runAdminMutation("POST", getSyncApiUrl() + "/" + d.id + "/approve", "{}", d.name + " approved Always ON");
+                } else {
+                    runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " turned Always ON");
+                }
+            }));
+            row.addView(makeBtn("OFF", "blocked".equals(d.status) ? "#9A3412" : "#EA580C", v -> {
+                if (!ensureLoggedIn()) return;
                 d.status = "blocked";
                 d.mode = "all_time_off";
                 d.remainingSeconds = 0;
@@ -626,6 +658,8 @@ public class AdminMainActivity extends AppCompatActivity {
                 renderDevices();
                 runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             }));
+            row.addView(makeBtn("Time", "#0284C7", v -> showDeviceControlDialog(d)));
+            row.addView(makeBtn("Delete", "#DC2626", v -> confirmDeleteDevice(d)));
 
             card.addView(title);
             card.addView(meta);
@@ -640,13 +674,14 @@ public class AdminMainActivity extends AppCompatActivity {
         b.setAllCaps(false);
         b.setTextSize(11f);
         b.setTextColor(Color.WHITE);
-        b.setPadding(20, 12, 20, 12);
+        b.setSingleLine(true);
+        b.setPadding(8, 10, 8, 10);
         b.setBackgroundColor(Color.parseColor(hexColor));
         b.setOnClickListener(listener);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
         );
-        params.setMargins(0, 0, 12, 0);
+        params.setMargins(0, 0, 8, 0);
         b.setLayoutParams(params);
         return b;
     }
