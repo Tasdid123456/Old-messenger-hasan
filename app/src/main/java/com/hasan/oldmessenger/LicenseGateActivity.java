@@ -1,8 +1,13 @@
 package com.hasan.oldmessenger;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -13,6 +18,7 @@ import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -97,22 +103,52 @@ public class LicenseGateActivity extends AppCompatActivity {
         checkBtn.setText("CHECK APPROVAL STATUS");
         checkBtn.setAllCaps(false);
         checkBtn.setTextColor(Color.WHITE);
-        checkBtn.setPadding(32, 18, 32, 18);
-        checkBtn.setBackgroundColor(Color.parseColor("#16A34A"));
+        checkBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        checkBtn.setPadding(36, 20, 36, 20);
+        GradientDrawable checkBg = new GradientDrawable();
+        checkBg.setColor(Color.parseColor("#16A34A"));
+        checkBg.setCornerRadius(24f);
+        checkBtn.setBackground(checkBg);
+        LinearLayout.LayoutParams checkParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        checkBtn.setLayoutParams(checkParams);
         checkBtn.setOnClickListener(v -> registerAndCheck());
 
+        TextView tgHintView = new TextView(this);
+        tgHintView.setText("ফোনটি Approved করানোর জন্য নিচের বাটনে চাপ দিয়ে\nআমাকে Telegram-এ মেসেজ দিন 👇\n(চাপ দিলেই আপনার Device ID অটো কপি হবে)");
+        tgHintView.setTextColor(Color.parseColor("#7DD3FC"));
+        tgHintView.setTextSize(13.5f);
+        tgHintView.setTypeface(Typeface.DEFAULT_BOLD);
+        tgHintView.setGravity(Gravity.CENTER);
+        tgHintView.setPadding(8, 36, 8, 12);
+
         Button tgBtn = new Button(this);
-        tgBtn.setText("Telegram: " + TELEGRAM_HANDLE);
+        tgBtn.setText("✈ Message Admin for Approval\n" + TELEGRAM_HANDLE);
         tgBtn.setAllCaps(false);
         tgBtn.setTextColor(Color.WHITE);
-        tgBtn.setPadding(32, 16, 32, 16);
-        tgBtn.setBackgroundColor(Color.parseColor("#0284C7"));
+        tgBtn.setTextSize(15f);
+        tgBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        tgBtn.setPadding(32, 22, 32, 22);
+        GradientDrawable tgBg = new GradientDrawable();
+        tgBg.setColor(Color.parseColor("#0088CC"));
+        tgBg.setCornerRadius(28f);
+        tgBg.setStroke(2, Color.parseColor("#38BDF8"));
+        tgBtn.setBackground(tgBg);
         LinearLayout.LayoutParams tgParams = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        tgParams.setMargins(0, 28, 0, 0);
+        tgParams.setMargins(0, 4, 0, 0);
         tgBtn.setLayoutParams(tgParams);
         tgBtn.setOnClickListener(v -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    String clipText = "Approved request\nDevice: " + deviceName + "\nID: " + deviceId;
+                    cm.setPrimaryClip(ClipData.newPlainText("Device ID", clipText));
+                }
+                Toast.makeText(this, "Device ID কপি হয়েছে — Telegram-এ পেস্ট করে পাঠান", Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {}
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL)));
             } catch (Exception ignored) {}
@@ -121,6 +157,7 @@ public class LicenseGateActivity extends AppCompatActivity {
         layout.addView(titleView);
         layout.addView(infoView);
         layout.addView(checkBtn);
+        layout.addView(tgHintView);
         layout.addView(tgBtn);
         setContentView(layout);
 
@@ -232,6 +269,11 @@ public class LicenseGateActivity extends AppCompatActivity {
             titleView.setTextColor(Color.parseColor("#F87171"));
             infoView.setText("Device: " + deviceName + "\nID: " + deviceId +
                 "\n\nMessage " + TELEGRAM_HANDLE + " on Telegram to renew access.");
+        } else if ("pending".equals(status) && prefs.getBoolean(KEY_APPROVED_PERMANENT, false)) {
+            openedMain = true;
+            handler.removeCallbacksAndMessages(null);
+            startActivity(new Intent(this, MainActivity.class));
+            finish();
         } else {
             titleView.setText("Pending Admin Approval");
             titleView.setTextColor(Color.parseColor("#FBBF24"));
