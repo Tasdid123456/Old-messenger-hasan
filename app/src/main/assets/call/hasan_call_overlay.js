@@ -36,13 +36,11 @@
   let currentActionParticipant = null;
   let detectedGroupName = '';
   let detectedGroupAvatarKey = '';
+  let detectedGroupAvatarUrl = '';
   const detectedGroupAvatarKeys = new Set();
-  let lastObservedPath = '';
-  let lastChatListUrl = '';
-  let callEndCooldownUntil = 0;
-  let wasInCall = false;
-  let returningToChatList = false;
-  let clickedGroupNameLockUntil = 0;
+  let cameraFacingMode = 'user';
+  let hookedPeerConnections = [];
+  let peerHookInstalled = false;
 
   const ALL_EMOJIS = [
     '❤️','😂','😮','😢','😡','👍','🔥','👏','🎉','😍','🙏','💯','🤩','🥳','😭','🤣',
@@ -64,130 +62,6 @@
     }, 2200);
   }
 
-  function isChatListUrl(urlStr) {
-    try {
-      const u = new URL(urlStr || location.href);
-      const host = u.hostname.toLowerCase();
-      const path = u.pathname.toLowerCase().replace(/\/+$/, '') || '/';
-      if (path.includes('/groupcall') || path.includes('/call') || path.includes('/rtc')) return false;
-      if (host.includes('messenger.com')) {
-        return path === '/' || path === '/t' || path === '/requests' || path === '/archive' || path === '/marketplace';
-      }
-      if (host.includes('facebook.com')) {
-        return path === '/messages' || path === '/messages/t' || path === '/messages/requests' || path === '/messages/archived';
-      }
-      return path === '/' || path === '/messages';
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function getCanonicalChatListUrl() {
-    const host = (location.hostname || '').toLowerCase();
-    if (lastChatListUrl && isChatListUrl(lastChatListUrl)) {
-      return lastChatListUrl;
-    }
-    if (host.includes('facebook.com')) {
-      return location.origin + '/messages/';
-    }
-    return location.origin + '/';
-  }
-
-  function recordChatListLocation() {
-    if (!isInCall() && isChatListUrl(location.href)) {
-      lastChatListUrl = location.href;
-    }
-  }
-
-  function clickChatListBackTrigger() {
-    const selectors = [
-      'a[href="/"]',
-      'a[href="/messages/"]',
-      'a[href="/messages"]',
-      'a[href="https://www.messenger.com/"]',
-      'a[href="https://m.facebook.com/messages/"]',
-      'a[href="https://www.facebook.com/messages/"]'
-    ];
-    for (const sel of selectors) {
-      const links = document.querySelectorAll(sel);
-      for (const a of links) {
-        if (a.closest('#hm-call-overlay') || a.closest('#hm-mini-bar')) continue;
-        const rect = a.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          a.click();
-          return true;
-        }
-      }
-    }
-
-    const btns = document.querySelectorAll('button, [role="button"], a[role="link"]');
-    for (const b of btns) {
-      if (b.closest('#hm-call-overlay') || b.closest('#hm-mini-bar') || b.id === 'hm-top-dots-btn') continue;
-      const rect = b.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).toLowerCase().trim();
-      if (!lbl) continue;
-      if (
-        lbl === 'back' ||
-        lbl === 'chats' ||
-        lbl === 'close' ||
-        lbl === 'done' ||
-        lbl.includes('back to chats') ||
-        lbl.includes('back to messenger') ||
-        lbl.includes('return to chats') ||
-        lbl.includes('all chats')
-      ) {
-        b.click();
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function returnToChatList() {
-    if (returningToChatList) return;
-    returningToChatList = true;
-
-    const targetChatListUrl = getCanonicalChatListUrl();
-
-    // Step 1: Give Messenger ~180ms to process the real Leave/End Call click, then trigger SPA Back/Chats
-    setTimeout(() => {
-      // Handle optional confirmation / post-call close button (never click Rejoin/Call again)
-      const postCallBtns = document.querySelectorAll('[role="dialog"] button, [role="dialog"] [role="button"]');
-      for (const b of postCallBtns) {
-        if (b.closest('#hm-call-overlay') || b.closest('#hm-mini-bar')) continue;
-        const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).toLowerCase().trim();
-        if ((t === 'leave call' || t === 'leave' || t === 'close' || t === 'done' || t === 'not now' || t === 'dismiss') && !t.includes('rejoin')) {
-          b.click();
-          break;
-        }
-      }
-
-      if (!isChatListUrl(location.href)) {
-        clickChatListBackTrigger();
-      }
-    }, 180);
-
-    // Step 2: Guarantee immediate return to Chat List if still on /groupcall, /call, or inside a thread /t/
-    setTimeout(() => {
-      returningToChatList = false;
-      const pathLower = (location.pathname || '').toLowerCase();
-      const stillInCallRoute = pathLower.includes('/groupcall') || pathLower.includes('/call') || pathLower.includes('/rtc');
-
-      if (stillInCallRoute && window.opener) {
-        try { window.close(); } catch (e) {}
-      }
-
-      if (!isChatListUrl(location.href) || stillInCallRoute) {
-        try {
-          window.location.replace(targetChatListUrl);
-        } catch (e) {
-          window.location.href = targetChatListUrl;
-        }
-      }
-    }, 480);
-  }
-
   function clampMiniBarPosition() {
     const bar = document.getElementById('hm-mini-bar');
     if (!bar || bar.style.display === 'none') return;
@@ -199,7 +73,33 @@
     }
   }
 
+  function installCameraFlipHook() {
+    if (peerHookInstalled) return;
+    peerHookInstalled = true;
+    try {
+      const OrigPC = window.RTCPeerConnection;
+      if (!OrigPC || OrigPC.__hmWrapped) return;
+      const WrappedPC = function (...args) {
+        const pc = new OrigPC(...args);
+        try {
+          hookedPeerConnections.push(pc);
+          pc.addEventListener('connectionstatechange', () => {
+            if (pc.connectionState === 'closed') {
+              hookedPeerConnections = hookedPeerConnections.filter((item) => item !== pc);
+            }
+          });
+        } catch (e) {}
+        return pc;
+      };
+      WrappedPC.prototype = OrigPC.prototype;
+      Object.setPrototypeOf(WrappedPC, OrigPC);
+      WrappedPC.__hmWrapped = true;
+      window.RTCPeerConnection = WrappedPC;
+    } catch (e) {}
+  }
+
   function installBackgroundCallGuard() {
+    installCameraFlipHook();
     if (visibilityGuarded) return;
     visibilityGuarded = true;
 
@@ -254,25 +154,6 @@
     });
   }
 
-  function extractGroupNameFromRow(rowEl) {
-    if (!rowEl) return '';
-    const texts = [];
-    rowEl.querySelectorAll('span, a, h1, h2, h3, [role="heading"]').forEach((node) => {
-      if (node.closest('button, [role="button"]')) return;
-      const t = (node.innerText || node.textContent || '').trim().split('\n')[0];
-      if (t) texts.push(t);
-    });
-    if (texts.length === 0 && rowEl.innerText) {
-      rowEl.innerText.split('\n').forEach((line) => texts.push(line.trim()));
-    }
-    for (const t of texts) {
-      if (t && t.length >= 2 && t.length <= 72 && !isIgnoredGroupTitle(t)) {
-        return t;
-      }
-    }
-    return '';
-  }
-
   // Immediately intercept clicks on Messenger Call buttons so Android Call List opens with ZERO extra button tap!
   document.addEventListener('click', (ev) => {
     const target = ev.target && ev.target.closest ? ev.target.closest('button, [role="button"], a[href*="/groupcall"], a[href*="/call"]') : null;
@@ -283,7 +164,7 @@
       (target.getAttribute('aria-label') || '') + ' ' +
       (target.getAttribute('title') || '') + ' ' +
       (target.innerText || '')
-    ).toLowerCase().trim();
+    ).toLowerCase();
 
     const href = (target.getAttribute && target.getAttribute('href')) || '';
     const isCallTrigger =
@@ -292,25 +173,11 @@
       ((lbl.includes('start a voice call') || lbl.includes('start a video call') ||
         lbl.includes('audio call') || lbl.includes('video call') ||
         lbl.includes('join call') || lbl.includes('join room') ||
-        lbl.includes('call group') || lbl === 'call' || lbl === 'join') &&
+        lbl.includes('call group') || lbl === 'call') &&
         !lbl.includes('end call') && !lbl.includes('leave call') && !lbl.includes('decline'));
 
     if (isCallTrigger) {
-      callEndCooldownUntil = 0;
-
-      // Check if triggered from a Chat List row ("Join" / "Call" button)
-      const row = target.closest('[role="row"], [role="listitem"], li');
-      if (row) {
-        const rowGroupName = extractGroupNameFromRow(row);
-        if (rowGroupName) {
-          detectedGroupName = rowGroupName;
-          clickedGroupNameLockUntil = Date.now() + 4000;
-        }
-      }
-      if (!detectedGroupName || Date.now() > clickedGroupNameLockUntil) {
-        captureActiveThreadGroupMeta(true);
-      }
-
+      captureActiveThreadGroupMeta();
       userManuallyMinimized = false;
       autoOpenedForCurrentCall = true;
       setTimeout(() => {
@@ -548,83 +415,18 @@
     );
   }
 
-  function isIgnoredGroupTitle(txt) {
-    if (!txt) return true;
-    const lower = txt.toLowerCase().trim();
-    if (lower.length < 2 || lower.length > 72) return true;
-    if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(lower)) return true;
-    if (/^\d+\s*(people|members?|participants?|active)$/i.test(lower)) return true;
-    if (/^active\s+\d+[mhd]\s+ago$/i.test(lower)) return true;
-
-    const blockedExact = new Set([
-      'chats', 'messenger', 'facebook', 'people', 'marketplace', 'requests',
-      'archive', 'archived chats', 'calls', 'call', 'stories', 'notes',
-      'communities', 'channels', 'notifications', 'settings', 'privacy',
-      'active', 'active now', 'contacts', 'menu', 'meta ai', 'unread',
-      'spam', 'message requests', 'restricted', 'video call', 'audio call',
-      'voice call', 'group call', 'in call', 'calling', 'calling...',
-      'ringing', 'ringing...', 'connecting', 'connecting...', 'reconnecting',
-      'call ended', 'you left the call', 'end-to-end encrypted', 'chat info',
-      'conversation information', 'people in this call', 'add people',
-      'join', 'join call', 'someone', 'unknown'
-    ]);
-    if (blockedExact.has(lower)) return true;
-
-    return (
-      lower.includes('search messenger') ||
-      lower.includes('participants') ||
-      lower.includes('are you speaking') ||
-      lower.includes('connect with your') ||
-      lower.includes('end-to-end encrypted') ||
-      lower.includes('tap to return') ||
-      lower.includes('new message')
-    );
-  }
-
-  function cleanTitleText(raw) {
-    if (!raw) return '';
-    return raw
-      .replace(/^\(\d+\)\s*/, '')
-      .replace(/\s*[|\-–]\s*(Messenger|Facebook).*$/i, '')
-      .replace(/^Calling\s+/i, '')
-      .replace(/\.{3}$/, '')
-      .trim();
-  }
-
   // Capture the active Messenger Group/Conversation name & avatar BEFORE entering a call
   // so top-left shows the EXACT group name and the group's own DP is EXCLUDED from the member list.
   // Locked while in-call so a real member's avatar is never accidentally added to the exclusion set.
-  function captureActiveThreadGroupMeta(forceFromMain) {
+  function captureActiveThreadGroupMeta() {
     const currentlyInCall = isInCall();
-    const currentPath = location.pathname || '/';
-
-    if (!currentlyInCall && currentPath !== lastObservedPath) {
-      lastObservedPath = currentPath;
-      if (Date.now() > clickedGroupNameLockUntil) {
-        detectedGroupName = '';
-        detectedGroupAvatarKeys.clear();
-        detectedGroupAvatarKey = '';
-      }
-    }
-
-    if (!currentlyInCall && isChatListUrl(location.href) && Date.now() > clickedGroupNameLockUntil) {
-      detectedGroupName = '';
-      detectedGroupAvatarKeys.clear();
-      detectedGroupAvatarKey = '';
-      return;
-    }
-
-    // Prioritize [role="main"] thread header first so open modals/dialogs don't overwrite the real group name
     const headerSelectors = [
-      '[role="main"] header h1',
-      '[role="main"] header h2',
-      '[role="main"] header h3',
-      '[role="main"] header [role="heading"]',
-      '[role="main"] [role="heading"]',
-      '[role="main"] header a[href*="/t/"] span',
       '[role="dialog"] header h1',
       '[role="dialog"] header h2',
-      '[role="dialog"] header [role="heading"]',
+      '[role="dialog"] [role="heading"]',
+      '[role="main"] header h1',
+      '[role="main"] header h2',
+      '[role="main"] [role="heading"]',
       'h1',
       'h2'
     ];
@@ -632,27 +434,34 @@
     for (const sel of headerSelectors) {
       const nodes = document.querySelectorAll(sel);
       for (const el of nodes) {
+        if (el.closest('#hm-call-overlay') || el.closest('#hm-mini-bar') || el.closest('[role="navigation"]')) continue;
+        const txt = (el.innerText || el.textContent || '').trim().split('\n')[0];
+        if (!txt || txt.length < 2 || txt.length > 72) continue;
+        const lower = txt.toLowerCase();
         if (
-          el.closest('#hm-call-overlay') ||
-          el.closest('#hm-mini-bar') ||
-          el.closest('[role="navigation"]') ||
-          el.closest('[aria-label="Conversation list" i]') ||
-          el.closest('[aria-label="Chats" i]')
+          lower === 'chats' ||
+          lower === 'messenger' ||
+          lower === 'people' ||
+          lower === 'marketplace' ||
+          lower === 'requests' ||
+          lower === 'archive' ||
+          lower === 'calls' ||
+          lower.includes('search messenger') ||
+          lower.includes('participants') ||
+          lower.includes('are you speaking') ||
+          lower.includes('connect with your')
         ) continue;
-
-        const txt = cleanTitleText((el.innerText || el.textContent || '').trim().split('\n')[0]);
-        if (isIgnoredGroupTitle(txt)) continue;
-
-        if (!currentlyInCall || forceFromMain || !detectedGroupName) {
+        if (!currentlyInCall || !detectedGroupName) {
           detectedGroupName = txt;
         }
 
-        // Only capture group thread DP BEFORE entering the call (never overwrite with a member photo!)
+        // Capture group thread DP BEFORE entering the call (never overwrite with a member photo!)
         if (!currentlyInCall) {
           const headerContainer = el.closest('header') || el.parentElement?.parentElement;
           if (headerContainer) {
             detectedGroupAvatarKeys.clear();
             detectedGroupAvatarKey = '';
+            detectedGroupAvatarUrl = '';
             headerContainer.querySelectorAll('img').forEach((headerImg) => {
               const hSrc = getHighestResImgUrl(headerImg);
               if (hSrc) {
@@ -661,6 +470,7 @@
                   detectedGroupAvatarKeys.add(k);
                   if (!detectedGroupAvatarKey) detectedGroupAvatarKey = k;
                 }
+                if (!detectedGroupAvatarUrl) detectedGroupAvatarUrl = hSrc;
               }
             });
             headerContainer.querySelectorAll('svg image').forEach((si) => {
@@ -671,17 +481,74 @@
                   detectedGroupAvatarKeys.add(k);
                   if (!detectedGroupAvatarKey) detectedGroupAvatarKey = k;
                 }
+                if (!detectedGroupAvatarUrl) detectedGroupAvatarUrl = href;
               }
             });
+          }
+        } else if (!detectedGroupAvatarUrl) {
+          // If user jumped directly into a call URL, check call dialog header img only (never gridcells!)
+          const callHeader = document.querySelector('[role="dialog"] header, [role="main"] header');
+          if (callHeader && !callHeader.closest('#hm-call-overlay')) {
+            const hImg = callHeader.querySelector('img');
+            const hSrc = hImg ? getHighestResImgUrl(hImg) : '';
+            if (hSrc) {
+              detectedGroupAvatarUrl = hSrc;
+              const k = getAvatarKey(hSrc);
+              if (k) {
+                detectedGroupAvatarKeys.add(k);
+                if (!detectedGroupAvatarKey) detectedGroupAvatarKey = k;
+              }
+            }
           }
         }
         return;
       }
     }
 
-    if ((!detectedGroupName || !currentlyInCall) && document.title) {
-      const cleanedTitle = cleanTitleText(document.title);
-      if (cleanedTitle && !isGenericName(cleanedTitle) && !isIgnoredGroupTitle(cleanedTitle)) {
+    // Fallback: read active conversation link in Messenger sidebar (a[aria-current="page"])
+    // so the top-right badge always displays the exact Group DP and Group Name even during an active call.
+    if (!detectedGroupName || !detectedGroupAvatarUrl) {
+      const activeThread = document.querySelector('a[aria-current="page"], [role="row"][aria-selected="true"], [role="option"][aria-selected="true"]');
+      if (activeThread && !activeThread.closest('#hm-call-overlay') && !activeThread.closest('#hm-mini-bar')) {
+        if (!detectedGroupName) {
+          const spanText = (activeThread.querySelector('span, strong, h3, h4')?.textContent || activeThread.getAttribute('aria-label') || activeThread.textContent || '').trim().split('\n')[0];
+          const sLower = spanText.toLowerCase();
+          if (spanText.length >= 2 && spanText.length <= 72 && sLower !== 'chats' && sLower !== 'messenger' && !sLower.includes('search messenger')) {
+            detectedGroupName = spanText;
+          }
+        }
+        if (!detectedGroupAvatarUrl) {
+          const navImg = activeThread.querySelector('img');
+          const navSrc = navImg ? getHighestResImgUrl(navImg) : '';
+          if (navSrc) {
+            detectedGroupAvatarUrl = navSrc;
+            const k = getAvatarKey(navSrc);
+            if (k) {
+              detectedGroupAvatarKeys.add(k);
+              if (!detectedGroupAvatarKey) detectedGroupAvatarKey = k;
+            }
+          } else {
+            const navSvgImg = activeThread.querySelector('svg image');
+            const href = navSvgImg ? (navSvgImg.getAttribute('xlink:href') || navSvgImg.getAttribute('href') || '') : '';
+            if (isValidProfileImgUrl(href)) {
+              detectedGroupAvatarUrl = href;
+              const k = getAvatarKey(href);
+              if (k) {
+                detectedGroupAvatarKeys.add(k);
+                if (!detectedGroupAvatarKey) detectedGroupAvatarKey = k;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!detectedGroupName && document.title) {
+      const cleanedTitle = document.title
+        .replace(/^\(\d+\)\s*/, '')
+        .replace(/\s*[|\-–]\s*(Messenger|Facebook).*$/i, '')
+        .trim();
+      if (cleanedTitle && !isGenericName(cleanedTitle)) {
         detectedGroupName = cleanedTitle;
       }
     }
@@ -846,15 +713,7 @@
         background: #28c76f;
         flex-shrink: 0;
       }
-      #hm-mini-text {
-        font-size: 12.5px;
-        font-weight: 600;
-        white-space: nowrap;
-        max-width: 150px;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        cursor: pointer;
-      }
+      #hm-mini-text { font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
       .hm-mini-icon-btn {
         width: 30px; height: 30px; border-radius: 50%; border: none;
         background: rgba(255,255,255,0.14); color: #fff;
@@ -865,55 +724,83 @@
 
       #hm-call-overlay {
         position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
-        background: #07090d; z-index: 2147483640; display: none;
+        background: #000000; z-index: 2147483640; display: none;
         flex-direction: column; overflow: hidden;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       }
       #hm-call-single-bg {
         position: absolute; inset: 0; z-index: 0; pointer-events: none;
-        background-size: cover; background-position: center; filter: brightness(0.68);
+        background-size: cover; background-position: center; filter: brightness(0.76);
         display: none;
       }
       #hm-call-single-scrim {
         position: absolute; inset: 0; z-index: 1; pointer-events: none;
-        background: linear-gradient(to bottom, rgba(7,9,13,0.45) 0%, rgba(7,9,13,0.25) 45%, rgba(7,9,13,0.88) 100%);
+        background: linear-gradient(to bottom, rgba(0,0,0,0.42) 0%, rgba(0,0,0,0.12) 45%, rgba(0,0,0,0.82) 100%);
         display: none;
       }
       #hm-call-overlay.hm-single-mode #hm-call-single-bg,
       #hm-call-overlay.hm-single-mode #hm-call-single-scrim { display: block; }
 
       #hm-top-header {
-        position: relative; flex: 0 0 auto; height: 60px; padding: 10px 66px 10px 12px;
-        display: flex; align-items: center; gap: 10px;
-        background: rgba(11, 14, 20, 0.88);
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        position: relative; flex: 0 0 auto; min-height: 58px; padding: 8px 60px 8px 10px;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        background: rgba(0, 0, 0, 0.86);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
         backdrop-filter: blur(8px); z-index: 5;
       }
-      .hm-hdr-btn {
-        width: 36px; height: 36px; border-radius: 50%; border: none;
-        background: rgba(255,255,255,0.12); color: #fff;
-        display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer;
+      .hm-hdr-left {
+        display: flex; align-items: center; gap: 8px; min-width: 0; flex: 0 1 auto;
       }
-      #hm-header-text { display: flex; flex-direction: column; min-width: 0; flex: 1; text-align: left; }
+      .hm-hdr-btn {
+        width: 34px; height: 34px; border-radius: 50%; border: none;
+        background: rgba(255,255,255,0.12); color: #fff; font-size: 20px; line-height: 1;
+        display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: pointer; padding: 0;
+      }
+      #hm-header-text { display: flex; flex-direction: column; min-width: 0; }
       #hm-header-title {
-        color: #ffffff; font-size: 16px; font-weight: 700; line-height: 1.2;
+        color: #ffffff; font-size: 14px; font-weight: 700; line-height: 1.15;
         white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
-      #hm-header-sub { color: #28c76f; font-size: 12px; font-weight: 600; margin-top: 2px; }
+      #hm-header-sub {
+        color: #9ca3af; font-size: 11px; font-weight: 600; margin-top: 2px; white-space: nowrap;
+      }
 
-      /* Vertical Scrollable Grid — 50+ simultaneous participants NEVER overlap or hide! */
+      /* Top-Right Compact Group Badge (Group DP + Exact Group Name) */
+      #hm-group-badge {
+        display: flex; align-items: center; gap: 6px; max-width: 58%;
+        background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 999px; padding: 3px 9px 3px 4px; flex: 0 1 auto; min-width: 0;
+      }
+      #hm-call-overlay.hm-single-mode #hm-group-badge { display: none; }
+      #hm-group-badge-avatar {
+        width: 26px; height: 26px; border-radius: 50%; overflow: hidden; flex-shrink: 0;
+        background: #27272a; border: 1px solid rgba(255,255,255,0.22);
+        display: flex; align-items: center; justify-content: center;
+      }
+      #hm-group-badge-img {
+        width: 100%; height: 100%; object-fit: cover; display: none;
+      }
+      #hm-group-badge-fallback {
+        color: #e5e7eb; font-size: 11px; font-weight: 700; line-height: 1;
+      }
+      #hm-group-badge-name {
+        color: #ffffff; font-size: 11.5px; font-weight: 600; line-height: 1.2;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+      }
+
+      /* Clean 2-Column Serial Grid — matches screenshot style & supports 50+ vertical scroll! */
       #hm-grid {
         position: relative; z-index: 3; flex: 1 1 auto; min-height: 0; width: 100%;
-        box-sizing: border-box; padding: 10px; display: grid;
+        box-sizing: border-box; padding: 8px 8px 12px 8px; display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        grid-auto-rows: minmax(168px, auto); gap: 10px; align-content: start;
+        grid-auto-rows: minmax(176px, auto); gap: 8px; align-content: start;
         overflow-y: auto; overflow-x: hidden;
         overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y;
       }
       @media (min-width: 600px) { #hm-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
       @media (min-width: 900px) { #hm-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
       #hm-call-overlay.hm-single-mode #hm-grid {
-        grid-template-columns: 1fr; align-content: center;
+        grid-template-columns: 1fr; align-content: end; padding-bottom: 18px;
       }
 
       #hm-empty-state {
@@ -923,18 +810,19 @@
 
       .hm-tile {
         position: relative; width: 100%; min-width: 0;
-        height: 100%; min-height: 168px; aspect-ratio: 1 / 1.16;
-        border-radius: 16px; overflow: hidden; align-self: stretch;
-        background: linear-gradient(155deg, #1d2331 0%, #10141d 100%);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48); box-sizing: border-box;
+        height: 100%; min-height: 176px; aspect-ratio: 1 / 1.04;
+        border-radius: 14px; overflow: hidden; align-self: stretch;
+        background: #14161a;
+        border: 1.5px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.52); box-sizing: border-box;
       }
       #hm-call-overlay.hm-single-mode .hm-tile {
-        max-width: 340px; margin: 0 auto; min-height: 220px; background: transparent; border: none; box-shadow: none;
+        max-width: 340px; width: 100%; margin: 0 auto; min-height: 200px;
+        aspect-ratio: auto; background: transparent; border: none; box-shadow: none;
       }
       .hm-tile.hm-speaking {
         border: 2px solid #28c76f;
-        box-shadow: 0 0 0 1px rgba(40,199,111,0.35), 0 8px 20px rgba(0,0,0,0.55);
+        box-shadow: 0 0 0 1px rgba(40,199,111,0.45), 0 6px 16px rgba(0,0,0,0.58);
       }
       .hm-tile-video {
         position: absolute; inset: 0; width: 100%; height: 100%;
@@ -953,27 +841,34 @@
       #hm-call-overlay.hm-single-mode .hm-tile-bg { display: none; }
       .hm-tile-bg-img {
         width: 100%; height: 100%; object-fit: cover; display: block;
-        filter: brightness(0.76) contrast(1.06);
+        filter: brightness(0.84) contrast(1.04);
       }
       .hm-tile-scrim {
         position: absolute; inset: 0; z-index: 3; pointer-events: none;
-        background: linear-gradient(to bottom, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.18) 58%, rgba(0,0,0,0.82) 100%);
+        background: linear-gradient(to bottom, rgba(0,0,0,0.08) 0%, rgba(0,0,0,0.12) 56%, rgba(0,0,0,0.72) 100%);
       }
       #hm-call-overlay.hm-single-mode .hm-tile-scrim { display: none; }
       .hm-tile-inner {
         position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column;
-        align-items: center; justify-content: center; padding: 10px 8px 42px 8px;
+        align-items: center; justify-content: center; padding: 8px 8px 38px 8px;
       }
-      .hm-avatar-box { width: 48%; max-width: 96px; min-width: 54px; margin: 0 auto; }
+      .hm-avatar-box { width: 46%; max-width: 92px; min-width: 56px; margin: 0 auto; }
+      #hm-call-overlay.hm-single-mode .hm-avatar-box { display: none; }
       .hm-avatar-wrap {
         position: relative; width: 100%; padding-top: 100%; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.85);
+        box-shadow: 0 4px 16px rgba(0,0,0,0.68);
+      }
+      .hm-tile.hm-speaking .hm-avatar-wrap {
         background: #28c76f;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.72);
       }
       .hm-tile.hm-no-avatar {
         background: linear-gradient(180deg, #9ca3af 0%, #6b7280 58%, #20242a 100%);
       }
       .hm-tile.hm-no-avatar .hm-avatar-wrap {
+        background: rgba(255, 255, 255, 0.85);
+      }
+      .hm-tile.hm-no-avatar.hm-speaking .hm-avatar-wrap {
         background: #28c76f;
       }
       .hm-tile.hm-no-avatar .hm-avatar-circle {
@@ -1033,8 +928,8 @@
 
       /* Full Emoji Reaction Drawer */
       #hm-emoji-panel {
-        position: absolute; left: 10px; right: 10px; bottom: 84px; max-height: 220px;
-        background: rgba(16, 21, 31, 0.98); border: 1px solid rgba(255,255,255,0.16);
+        position: absolute; left: 10px; right: 10px; bottom: 162px; max-height: 220px;
+        background: rgba(24, 26, 32, 0.98); border: 1px solid rgba(255,255,255,0.16);
         border-radius: 18px; padding: 10px; display: none; flex-wrap: wrap; gap: 6px;
         overflow-y: auto; z-index: 15; box-shadow: 0 12px 32px rgba(0,0,0,0.75);
       }
@@ -1046,19 +941,40 @@
       }
       .hm-emoji-btn:active { transform: scale(1.2); background: rgba(40,199,111,0.28); }
 
+      /* Rounded Bottom Sheet Controls — matching reference screenshot! */
       #hm-controls {
-        position: relative; flex: 0 0 auto; padding: 12px 10px 18px 10px;
-        background: rgba(11, 14, 20, 0.92);
+        position: relative; flex: 0 0 auto; padding: 10px 14px 18px 14px;
+        background: #1f2024;
         border-top: 1px solid rgba(255, 255, 255, 0.08);
-        display: flex; align-items: center; justify-content: center; gap: 14px; z-index: 5;
+        border-radius: 24px 24px 0 0;
+        display: flex; flex-direction: column; align-items: stretch; gap: 12px; z-index: 5;
+        box-shadow: 0 -8px 28px rgba(0,0,0,0.55);
+      }
+      .hm-sheet-handle {
+        width: 38px; height: 4px; border-radius: 999px;
+        background: rgba(255,255,255,0.26); margin: 0 auto 2px auto; cursor: pointer;
+      }
+      .hm-ctrl-row-main {
+        display: flex; align-items: center; justify-content: space-evenly; gap: 12px;
       }
       .hm-ctrl-btn {
-        width: 48px; height: 48px; border-radius: 50%;
-        border: 1px solid rgba(255,255,255,0.16); background: #232834; color: #fff;
-        display: flex; align-items: center; justify-content: center; cursor: pointer;
+        width: 54px; height: 54px; border-radius: 50%;
+        border: none; background: #36383f; color: #ffffff;
+        display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0;
       }
       .hm-ctrl-btn.hm-btn-on { background: #ffffff; color: #111111; }
-      .hm-ctrl-btn.hm-end { width: 52px; height: 52px; background: #ea2626; border-color: #ea2626; color: #fff; }
+      .hm-ctrl-btn.hm-end { width: 56px; height: 56px; background: #e63946; color: #ffffff; }
+      .hm-ctrl-row-pills {
+        display: flex; align-items: center; gap: 8px;
+      }
+      .hm-pill-btn {
+        flex: 1 1 0; min-width: 0; height: 42px; border-radius: 12px; border: none;
+        background: #33353c; color: #e5e7eb; font-size: 11px; font-weight: 700;
+        letter-spacing: 0.03em; display: flex; align-items: center; justify-content: center;
+        gap: 6px; cursor: pointer; white-space: nowrap; padding: 0 8px;
+      }
+      .hm-pill-btn.hm-btn-on { background: #ffffff; color: #111111; }
+      .hm-pill-btn.hm-pill-emoji { flex: 0 0 44px; padding: 0; }
 
       #hm-action-backdrop {
         position: absolute; inset: 0; background: rgba(0,0,0,0.65); z-index: 20;
@@ -1091,20 +1007,151 @@
         z-index: 2147483647; white-space: nowrap; max-width: 88vw; overflow: hidden; text-overflow: ellipsis;
       }
       #hm-toast.hm-show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+      /* Compact Floating PiP Mode when Home button is pressed during a call */
+      body.hm-pip-mode #hm-top-dots-btn,
+      body.hm-pip-mode #hm-mini-bar,
+      body.hm-pip-mode #hm-toast,
+      #hm-call-overlay.hm-pip-mode #hm-controls,
+      #hm-call-overlay.hm-pip-mode #hm-emoji-panel,
+      #hm-call-overlay.hm-pip-mode #hm-action-backdrop,
+      #hm-call-overlay.hm-pip-mode #hm-back-btn,
+      #hm-call-overlay.hm-pip-mode .hm-tile-dots-btn,
+      #hm-call-overlay.hm-pip-mode #hm-header-sub,
+      #hm-call-overlay.hm-pip-mode #hm-group-badge-name {
+        display: none !important;
+      }
+      #hm-call-overlay.hm-pip-mode #hm-top-header {
+        padding: 4px 6px;
+        min-height: 26px;
+      }
+      #hm-call-overlay.hm-pip-mode #hm-header-title {
+        font-size: 11px;
+      }
+      #hm-call-overlay.hm-pip-mode #hm-group-badge {
+        padding: 1px;
+        gap: 0;
+        border: none;
+        background: transparent;
+      }
+      #hm-call-overlay.hm-pip-mode #hm-group-badge-avatar {
+        width: 18px;
+        height: 18px;
+      }
+      #hm-call-overlay.hm-pip-mode #hm-grid {
+        padding: 4px;
+        gap: 4px;
+        grid-auto-rows: minmax(76px, auto);
+      }
+      #hm-call-overlay.hm-pip-mode .hm-tile {
+        min-height: 76px;
+        border-radius: 8px;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-tile-inner {
+        padding: 6px 3px 2px 3px;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-avatar-box {
+        width: 36px;
+        min-width: 36px;
+        max-width: 36px;
+        height: 36px;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-avatar-wrap {
+        border-width: 2px;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-muted-badge {
+        width: 16px;
+        height: 16px;
+        font-size: 9px;
+        top: 4px;
+        right: 4px;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-tile-footer {
+        padding: 0 3px 3px 3px;
+        gap: 0;
+      }
+      #hm-call-overlay.hm-pip-mode .hm-tile-name {
+        font-size: 8.5px;
+        padding: 2px 4px;
+        line-height: 1.15;
+      }
+      #hm-call-overlay.hm-pip-mode.hm-single-mode .hm-tile {
+        min-height: 100%;
+      }
     `;
     document.head.appendChild(style);
   }
 
   const ICONS = {
-    camOn: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>',
-    camOff: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>',
-    micOn: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>',
-    micOff: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>',
-    speakerLoud: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>',
-    speakerQuiet: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>',
-    emoji: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>',
-    endCall: '<svg width="23" height="23" viewBox="0 0 24 24" fill="currentColor"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.996.996 0 0 1 0-1.41C2.98 8.99 7.26 7 12 7s9.02 1.99 11.71 4.67c.39.39.39 1.02 0 1.41l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg>'
+    camOn: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>',
+    camOff: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>',
+    camFlip: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-3l-2-2H9L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z"></path><path d="M9.5 13a2.5 2.5 0 0 1 4.4-1.6l1.1 1.1"></path><polyline points="15 9.5 15 12.5 12 12.5"></polyline><path d="M14.5 14a2.5 2.5 0 0 1-4.4 1.6L9 14.5"></path><polyline points="9 17.5 9 14.5 12 14.5"></polyline></svg>',
+    micOn: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>',
+    micOff: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V4a3 3 0 0 0-5.94-.6"></path><path d="M17 16.95A7 7 0 0 1 5 12v-2m14 0v2a7 7 0 0 1-.11 1.23"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>',
+    speakerLoud: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>',
+    speakerQuiet: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>',
+    addPeople: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>',
+    emoji: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>',
+    endCall: '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.996.996 0 0 1 0-1.41C2.98 8.99 7.26 7 12 7s9.02 1.99 11.71 4.67c.39.39.39 1.02 0 1.41l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/></svg>'
   };
+
+  async function flipCamera() {
+    ensureMediaPlaying();
+    const nativeClicked = clickRealButton(
+      ['switch camera', 'flip camera', 'front camera', 'back camera', 'rotate camera', 'change camera', 'rear camera'],
+      ['participant', 'screen']
+    );
+    const nextFacing = cameraFacingMode === 'user' ? 'environment' : 'user';
+    if (nativeClicked) {
+      cameraFacingMode = nextFacing;
+      showToast(cameraFacingMode === 'user' ? 'Camera: Front' : 'Camera: Back');
+      return;
+    }
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        showToast('Switch camera not supported on this device');
+        return;
+      }
+      let newStream = null;
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: nextFacing } }, audio: false });
+      } catch (exactErr) {
+        newStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: nextFacing }, audio: false });
+      }
+      const newTrack = newStream && newStream.getVideoTracks ? newStream.getVideoTracks()[0] : null;
+      if (!newTrack) {
+        showToast('No alternate camera found');
+        return;
+      }
+      let replaced = 0;
+      for (const pc of hookedPeerConnections) {
+        try {
+          const senders = pc.getSenders ? pc.getSenders() : [];
+          for (const sender of senders) {
+            if (sender.track && sender.track.kind === 'video') {
+              const oldTrack = sender.track;
+              await sender.replaceTrack(newTrack);
+              replaced++;
+              try { if (oldTrack !== newTrack) oldTrack.stop(); } catch (e) {}
+            }
+          }
+        } catch (e) {}
+      }
+      cameraFacingMode = nextFacing;
+      const shouldMirror = cameraFacingMode === 'user';
+      document.querySelectorAll('.hm-tile-video').forEach((v) => {
+        if (v.closest('.hm-is-screen')) return;
+        if (v.srcObject && v.dataset.hmLocal === '1') {
+          v.classList.toggle('hm-mirror', shouldMirror);
+        }
+      });
+      showToast(replaced > 0
+        ? (cameraFacingMode === 'user' ? 'Camera: Front' : 'Camera: Back')
+        : (cameraFacingMode === 'user' ? 'Front camera ready' : 'Back camera ready'));
+    } catch (e) {
+      showToast('Turn on video first to switch camera');
+    }
+  }
 
   function triggerFloatingEmoji(emoji) {
     const layer = document.getElementById('hm-reactions-layer');
@@ -1191,23 +1238,38 @@
       '<div id="hm-call-single-bg"></div>' +
       '<div id="hm-call-single-scrim"></div>' +
       '<div id="hm-top-header">' +
-        '<button class="hm-hdr-btn" id="hm-back-btn" aria-label="Minimize Call List">‹</button>' +
-        '<div id="hm-header-text">' +
-          '<div id="hm-header-title">Group Call</div>' +
-          '<div id="hm-header-sub">0 active in call</div>' +
+        '<div class="hm-hdr-left">' +
+          '<button class="hm-hdr-btn" id="hm-back-btn" aria-label="Minimize Call List">‹</button>' +
+          '<div id="hm-header-text">' +
+            '<div id="hm-header-title">Group Call</div>' +
+            '<div id="hm-header-sub">0 people</div>' +
+          '</div>' +
         '</div>' +
-        '<button class="hm-hdr-btn" id="hm-min-btn" aria-label="Minimize">—</button>' +
+        '<div id="hm-group-badge" title="Active Group">' +
+          '<div id="hm-group-badge-avatar">' +
+            '<img id="hm-group-badge-img" alt="Group DP">' +
+            '<span id="hm-group-badge-fallback">G</span>' +
+          '</div>' +
+          '<span id="hm-group-badge-name">Group Call</span>' +
+        '</div>' +
       '</div>' +
       '<div id="hm-toast"></div>' +
       '<div id="hm-reactions-layer"></div>' +
       '<div id="hm-grid"></div>' +
       '<div id="hm-emoji-panel"></div>' +
       '<div id="hm-controls">' +
-        '<button class="hm-ctrl-btn" id="hm-btn-cam" title="Camera">' + ICONS.camOff + '</button>' +
-        '<button class="hm-ctrl-btn" id="hm-btn-mic" title="Microphone">' + ICONS.micOn + '</button>' +
-        '<button class="hm-ctrl-btn" id="hm-btn-emoji" title="All Emoji Reactions">' + ICONS.emoji + '</button>' +
-        '<button class="hm-ctrl-btn" id="hm-btn-speaker" title="Speaker">' + ICONS.speakerQuiet + '</button>' +
-        '<button class="hm-ctrl-btn hm-end" id="hm-btn-end" title="End Call">' + ICONS.endCall + '</button>' +
+        '<div class="hm-sheet-handle" id="hm-min-handle" title="Minimize"></div>' +
+        '<div class="hm-ctrl-row-main">' +
+          '<button class="hm-ctrl-btn" id="hm-btn-cam" title="Camera">' + ICONS.camOff + '</button>' +
+          '<button class="hm-ctrl-btn" id="hm-btn-flip" title="Switch Front / Back Camera">' + ICONS.camFlip + '</button>' +
+          '<button class="hm-ctrl-btn" id="hm-btn-mic" title="Microphone">' + ICONS.micOn + '</button>' +
+          '<button class="hm-ctrl-btn hm-end" id="hm-btn-end" title="End Call">' + ICONS.endCall + '</button>' +
+        '</div>' +
+        '<div class="hm-ctrl-row-pills">' +
+          '<button class="hm-pill-btn" id="hm-btn-speaker" title="Speaker">' + ICONS.speakerQuiet + '<span>SPEAKER</span></button>' +
+          '<button class="hm-pill-btn hm-pill-emoji" id="hm-btn-emoji" title="All Emoji Reactions">' + ICONS.emoji + '</button>' +
+          '<button class="hm-pill-btn" id="hm-btn-add" title="Add People">' + ICONS.addPeople + '<span>ADD PEOPLE</span></button>' +
+        '</div>' +
       '</div>' +
       '<div id="hm-action-backdrop">' +
         '<div id="hm-action-sheet">' +
@@ -1234,7 +1296,7 @@
     });
 
     document.getElementById('hm-back-btn').addEventListener('click', (e) => { e.preventDefault(); userManuallyMinimized = true; setMinimized(true); });
-    document.getElementById('hm-min-btn').addEventListener('click', (e) => { e.preventDefault(); userManuallyMinimized = true; setMinimized(true); });
+    document.getElementById('hm-min-handle').addEventListener('click', (e) => { e.preventDefault(); userManuallyMinimized = true; setMinimized(true); });
 
     document.getElementById('hm-btn-emoji').addEventListener('click', () => {
       emojiOpen = !emojiOpen;
@@ -1244,9 +1306,13 @@
 
     document.getElementById('hm-btn-cam').addEventListener('click', () => {
       ensureMediaPlaying();
-      const clicked = clickRealButton(['turn on camera', 'turn off camera', 'camera', 'video'], ['screen', 'participant']);
+      const clicked = clickRealButton(['turn on camera', 'turn off camera', 'camera', 'video'], ['screen', 'participant', 'switch', 'flip', 'rotate']);
       showToast(clicked ? 'Camera toggled' : 'Camera control not found');
       setTimeout(syncControlStates, 180);
+    });
+
+    document.getElementById('hm-btn-flip').addEventListener('click', () => {
+      flipCamera();
     });
 
     document.getElementById('hm-btn-mic').addEventListener('click', () => {
@@ -1264,31 +1330,19 @@
       showToast(speakerOn ? 'Speaker: Loud' : 'Speaker: Quiet');
     });
 
-    document.getElementById('hm-btn-end').addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
+    document.getElementById('hm-btn-add').addEventListener('click', () => {
+      const clicked = clickRealButton(['add people', 'invite people', 'add participant', 'invite'], ['remove', 'kick']);
+      showToast(clicked ? 'Opening Add People...' : 'Add People not available');
+    });
 
-      callEndCooldownUntil = Date.now() + 5000;
+    document.getElementById('hm-btn-end').addEventListener('click', () => {
       emojiOpen = false;
       emojiPanel.classList.remove('hm-open');
       autoOpenedForCurrentCall = false;
       userManuallyMinimized = false;
-      wasInCall = false;
-      memberOrderMap.clear();
-      nextMemberSerial = 1;
-      lastRenderSignature = '';
-
+      clickRealButton(['leave call', 'end call', 'hang up', 'leave', 'decline'], ['participant']);
       setMinimized(false);
       toggleOverlay(false);
-      const topDots = document.getElementById('hm-top-dots-btn');
-      if (topDots) topDots.style.display = 'none';
-
-      clickRealButton(
-        ['leave call', 'end call', 'hang up', 'end audio call', 'end video call', 'leave room', 'leave', 'decline'],
-        ['participant', 'notification', 'conversation', 'chat']
-      );
-
-      returnToChatList();
     });
 
     const backdrop = document.getElementById('hm-action-backdrop');
@@ -1323,7 +1377,7 @@
       ensureMediaPlaying(); startAudioKeepAlive(); activateMediaSession();
     } else {
       if (miniBar) miniBar.style.display = 'none';
-      if (isInCall()) toggleOverlay(true);
+      toggleOverlay(true);
     }
   }
 
@@ -1382,7 +1436,7 @@
       micBtn.classList.toggle('hm-btn-on', !micMuted);
     }
     if (spkBtn) {
-      spkBtn.innerHTML = speakerOn ? ICONS.speakerLoud : ICONS.speakerQuiet;
+      spkBtn.innerHTML = (speakerOn ? ICONS.speakerLoud : ICONS.speakerQuiet) + '<span>' + (speakerOn ? 'SPEAKER ON' : 'SPEAKER') + '</span>';
       spkBtn.classList.toggle('hm-btn-on', speakerOn);
     }
   }
@@ -1390,9 +1444,6 @@
   // Strict call detection — NEVER falsely triggers on the Messenger Chat List
   // ("Mute notifications", "Unmute conversation", "Send a voice clip", or chat videos/audios)!
   function isInCall() {
-    if (Date.now() < callEndCooldownUntil) {
-      return false;
-    }
     const path = (location.pathname || '').toLowerCase();
     const href = (location.href || '').toLowerCase();
     if (/\/(groupcall|call)(\/|\?|$)/i.test(path) || href.includes('/groupcall/')) {
@@ -1832,17 +1883,10 @@
     });
     list.sort((a, b) => (memberOrderMap.get(a.key) || 0) - (memberOrderMap.get(b.key) || 0));
     const total = list.length;
-    const isGroupContext = location.href.toLowerCase().includes('/groupcall') || detectedGroupAvatarKeys.size > 0 || total > 1;
-    const isSingleMode = total === 1 && !isGroupContext;
+    const isSingleMode = total === 1;
 
     const miniText = document.getElementById('hm-mini-text');
-    if (miniText) {
-      if (detectedGroupName) {
-        miniText.textContent = total > 0 ? (detectedGroupName + ' (' + total + ')') : detectedGroupName;
-      } else {
-        miniText.textContent = total > 0 ? ('Call (' + total + ')') : 'Call Active';
-      }
-    }
+    if (miniText) miniText.textContent = total > 0 ? ('Call (' + total + ')') : 'Call Active';
     if (!overlayActive) return;
 
     const overlay = document.getElementById('hm-call-overlay');
@@ -1860,17 +1904,42 @@
     const grid = document.getElementById('hm-grid');
     if (!grid) return;
 
-    const sig = JSON.stringify([detectedGroupName, isSingleMode, list.map((p) => [p.key, p.name, p.avatar, p.muted, p.speaking, p.videoStream ? p.videoStream.id : '', p.isScreen])]);
+    const sig = JSON.stringify([detectedGroupName, detectedGroupAvatarUrl, isSingleMode, list.map((p) => [p.key, p.name, p.avatar, p.muted, p.speaking, p.videoStream ? p.videoStream.id : '', p.isScreen])]);
     if (sig === lastRenderSignature) return;
     lastRenderSignature = sig;
 
     const headerTitle = document.getElementById('hm-header-title');
     const headerSub = document.getElementById('hm-header-sub');
     if (headerTitle) {
-      headerTitle.textContent = detectedGroupName || (isSingleMode && list[0] ? list[0].name : 'Group Call');
+      headerTitle.textContent = isSingleMode ? list[0].name : (total > 0 ? (total + ' people') : 'Group Call');
     }
     if (headerSub) {
-      headerSub.textContent = isSingleMode ? 'Direct Call · HD Profile Background' : (total > 0 ? (total + ' active in call · Scroll for all') : 'Waiting for members...');
+      headerSub.textContent = isSingleMode
+        ? 'Direct Call · Full Screen Profile'
+        : (detectedGroupName ? 'In Call · Scroll for all' : 'Waiting for members...');
+    }
+
+    // Update top-right compact Group Badge (small group DP + exact Group Name)
+    const groupBadgeName = document.getElementById('hm-group-badge-name');
+    const groupBadgeImg = document.getElementById('hm-group-badge-img');
+    const groupBadgeFallback = document.getElementById('hm-group-badge-fallback');
+    if (groupBadgeName) {
+      groupBadgeName.textContent = detectedGroupName || 'Group Call';
+    }
+    if (groupBadgeImg && groupBadgeFallback) {
+      const grpInfo = buildHighResUrlInfo(detectedGroupAvatarUrl);
+      if (grpInfo.primary) {
+        if (groupBadgeImg.dataset.raw !== grpInfo.fallback) {
+          groupBadgeImg.dataset.raw = grpInfo.fallback;
+          groupBadgeImg.src = grpInfo.primary;
+        }
+        groupBadgeImg.style.display = 'block';
+        groupBadgeFallback.style.display = 'none';
+      } else {
+        groupBadgeImg.style.display = 'none';
+        groupBadgeFallback.style.display = 'block';
+        groupBadgeFallback.textContent = (detectedGroupName || 'G').charAt(0).toUpperCase();
+      }
     }
 
     const emptyEl = document.getElementById('hm-empty-state');
@@ -1903,8 +1972,7 @@
     if (renderTimer) return;
     renderTimer = setTimeout(() => {
       renderTimer = null;
-      recordChatListLocation();
-      captureActiveThreadGroupMeta(false);
+      captureActiveThreadGroupMeta();
       harvestAvatars();
       if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
     }, 200);
@@ -1927,7 +1995,7 @@
     if (btn) btn.classList.toggle('hm-active', show);
     if (show) {
       lastRenderSignature = '';
-      captureActiveThreadGroupMeta(true);
+      captureActiveThreadGroupMeta();
       ensureMediaPlaying(); startAudioKeepAlive(); activateMediaSession(); harvestAvatars();
       renderGrid(); syncControlStates();
     }
@@ -1945,6 +2013,39 @@
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  let lastReportedCallActive = null;
+  let pipModeActive = false;
+
+  function reportCallActiveToAndroid(active) {
+    if (lastReportedCallActive === active) return;
+    lastReportedCallActive = active;
+    try {
+      if (window.Android && typeof window.Android.setCallActive === 'function') {
+        window.Android.setCallActive(!!active);
+      }
+    } catch (e) {}
+  }
+
+  window.__HASAN_SET_PIP_MODE__ = function (active) {
+    pipModeActive = !!active;
+    try {
+      if (document.body) document.body.classList.toggle('hm-pip-mode', pipModeActive);
+      const overlay = document.getElementById('hm-call-overlay');
+      if (overlay) overlay.classList.toggle('hm-pip-mode', pipModeActive);
+      if (pipModeActive) {
+        const emojiPanel = document.getElementById('hm-emoji-panel');
+        if (emojiPanel) emojiPanel.classList.remove('hm-open');
+        closeTileActionMenu();
+        if (isInCall() && !overlayActive) {
+          userManuallyMinimized = false;
+          toggleOverlay(true);
+        }
+      }
+      lastRenderSignature = '';
+      if (overlayActive) { renderGrid(); syncControlStates(); }
+    } catch (e) {}
+  };
+
   function tick() {
     try {
       ensureViewport();
@@ -1952,19 +2053,18 @@
       createOverlayElements();
       ensureObserver();
       installBackgroundCallGuard();
-      recordChatListLocation();
-      captureActiveThreadGroupMeta(false);
+      captureActiveThreadGroupMeta();
       harvestAvatars();
     } catch (e) {}
 
     try {
       const inCall = isInCall();
+      reportCallActiveToAndroid(inCall);
       const btn = document.getElementById('hm-top-dots-btn');
       const miniBar = document.getElementById('hm-mini-bar');
-      if (btn) btn.style.display = inCall ? 'flex' : 'none';
+      if (btn) btn.style.display = (inCall && !pipModeActive) ? 'flex' : 'none';
 
       if (inCall) {
-        wasInCall = true;
         ensureMediaPlaying();
         activateMediaSession();
         // AUTO-OPEN immediately on entering a call (NO extra button press needed!)
@@ -1972,22 +2072,14 @@
           autoOpenedForCurrentCall = true;
           toggleOverlay(true);
         }
-        if (minimizedMode && miniBar) miniBar.style.display = 'flex';
+        if (minimizedMode && miniBar && !pipModeActive) miniBar.style.display = 'flex';
       } else {
-        const justEnded = wasInCall;
-        wasInCall = false;
         autoOpenedForCurrentCall = false;
         userManuallyMinimized = false;
         if (memberOrderMap.size > 0) { memberOrderMap.clear(); nextMemberSerial = 1; }
         if (minimizedMode) { minimizedMode = false; if (miniBar) miniBar.style.display = 'none'; }
         if (overlayActive) toggleOverlay(false);
-
-        if (justEnded && !returningToChatList && Date.now() >= callEndCooldownUntil) {
-          const p = (location.pathname || '').toLowerCase();
-          if (p.includes('/groupcall') || p.includes('/call')) {
-            returnToChatList();
-          }
-        }
+        if (pipModeActive && window.__HASAN_SET_PIP_MODE__) window.__HASAN_SET_PIP_MODE__(false);
       }
 
       if (overlayActive || minimizedMode) { renderGrid(); syncControlStates(); }
