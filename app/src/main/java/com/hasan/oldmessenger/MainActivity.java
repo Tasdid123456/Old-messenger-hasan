@@ -92,57 +92,95 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        sessionManager = new MessengerSessionManager(this);
-        callOverlayScript = readAsset("call/hasan_call_overlay.js");
+        try {
+            sessionManager = new MessengerSessionManager(this);
+            callOverlayScript = readAsset("call/hasan_call_overlay.js");
 
-        rootLayout = new FrameLayout(this);
-        rootLayout.setBackgroundColor(Color.BLACK);
+            rootLayout = new FrameLayout(this);
+            rootLayout.setBackgroundColor(Color.BLACK);
 
-        webView = new WebView(this);
-        webView.setBackgroundColor(Color.BLACK);
-        sessionManager.configurePersistentWebView(webView, DESKTOP_UA);
-        webView.addJavascriptInterface(new HasanAndroidBridge(), "Android");
+            webView = new WebView(this);
+            webView.setBackgroundColor(Color.BLACK);
+            sessionManager.configurePersistentWebView(webView, DESKTOP_UA);
+            webView.addJavascriptInterface(new HasanAndroidBridge(), "Android");
 
-        offlineBanner = new TextView(this);
-        offlineBanner.setText("Offline · Messenger Login Saved — Auto-sync when online");
-        offlineBanner.setTextColor(Color.parseColor("#E2E8F0"));
-        offlineBanner.setTextSize(11f);
-        offlineBanner.setGravity(Gravity.CENTER);
-        offlineBanner.setBackgroundColor(Color.parseColor("#D90F172A"));
-        offlineBanner.setPadding(24, 14, 24, 14);
-        offlineBanner.setVisibility(View.GONE);
+            offlineBanner = new TextView(this);
+            offlineBanner.setText("Offline · Messenger Login Saved — Auto-sync when online");
+            offlineBanner.setTextColor(Color.parseColor("#E2E8F0"));
+            offlineBanner.setTextSize(11f);
+            offlineBanner.setGravity(Gravity.CENTER);
+            offlineBanner.setBackgroundColor(Color.parseColor("#D90F172A"));
+            offlineBanner.setPadding(24, 14, 24, 14);
+            offlineBanner.setVisibility(View.GONE);
 
-        FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        bannerParams.gravity = Gravity.TOP;
+            FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            bannerParams.gravity = Gravity.TOP;
 
-        rootLayout.addView(webView, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        rootLayout.addView(offlineBanner, bannerParams);
-        setContentView(rootLayout);
+            rootLayout.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+            rootLayout.addView(offlineBanner, bannerParams);
+            setContentView(rootLayout);
 
-        setupOverlayDocumentStart();
-        setupWebViewClients();
-        requestMediaPermissions();
+            setupOverlayDocumentStart();
+            setupWebViewClients();
 
-        lastOnlineState = sessionManager.isOnline();
-        offlineBanner.setVisibility(lastOnlineState ? View.GONE : View.VISIBLE);
+            lastOnlineState = sessionManager.isOnline();
+            offlineBanner.setVisibility(lastOnlineState ? View.GONE : View.VISIBLE);
 
-        // Always resume last Messenger URL while preserving cookies & offline cache
-        String startUrl = sessionManager.getResumeUrl(MESSENGER_URL);
-        webView.loadUrl(startUrl);
+            // Always resume last Messenger URL while preserving cookies & offline cache
+            String startUrl = sessionManager.getResumeUrl(MESSENGER_URL);
+            webView.loadUrl(startUrl);
 
-        sessionManager.startPeriodicFlush(webView);
-        sessionManager.registerNetworkListener(this::handleNetworkStateChanged);
+            sessionManager.startPeriodicFlush(webView);
+            sessionManager.registerNetworkListener(this::handleNetworkStateChanged);
 
-        if (hasRecordAudioPermission()) {
-            startKeepAliveService();
+            // Ask mic/camera permissions safely AFTER UI is shown (never start FGS on launch!)
+            handler.postDelayed(this::requestMediaPermissions, 600L);
+            reRegisterDeviceQuietly();
+        } catch (Throwable err) {
+            showStartupErrorScreen(err);
         }
-        reRegisterDeviceQuietly();
+    }
+
+    private void showStartupErrorScreen(Throwable err) {
+        try {
+            android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+            scroll.setBackgroundColor(Color.parseColor("#04070E"));
+            android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+            box.setOrientation(android.widget.LinearLayout.VERTICAL);
+            box.setPadding(48, 96, 48, 64);
+
+            TextView t = new TextView(this);
+            t.setText("Main App Startup Error");
+            t.setTextColor(Color.parseColor("#F87171"));
+            t.setTextSize(19f);
+
+            TextView msg = new TextView(this);
+            String trace = android.util.Log.getStackTraceString(err);
+            msg.setText("Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\nDevice: "
+                + Build.MANUFACTURER + " " + Build.MODEL + "\n\n"
+                + (err != null ? err.getClass().getName() + ": " + err.getMessage() : "Unknown error")
+                + "\n\n" + (trace != null && trace.length() > 1400 ? trace.substring(0, 1400) : trace));
+            msg.setTextColor(Color.parseColor("#E2E8F0"));
+            msg.setTextSize(12f);
+            msg.setPadding(0, 24, 0, 32);
+            msg.setTextIsSelectable(true);
+
+            android.widget.Button retry = new android.widget.Button(this);
+            retry.setText("RETRY");
+            retry.setOnClickListener(v -> recreate());
+
+            box.addView(t);
+            box.addView(msg);
+            box.addView(retry);
+            scroll.addView(box);
+            setContentView(scroll);
+        } catch (Throwable ignored) {}
     }
 
     private void handleNetworkStateChanged(boolean online) {
@@ -363,44 +401,51 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void requestMediaPermissions() {
-        String[] perms = new String[]{
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA
-        };
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms = new String[]{
+        try {
+            String[] perms = new String[]{
                 Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.CAMERA,
-                Manifest.permission.POST_NOTIFICATIONS
+                Manifest.permission.CAMERA
             };
-        }
-        boolean need = false;
-        for (String p : perms) {
-            if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
-                need = true;
-                break;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                perms = new String[]{
+                    Manifest.permission.RECORD_AUDIO,
+                    Manifest.permission.CAMERA,
+                    Manifest.permission.POST_NOTIFICATIONS
+                };
             }
-        }
-        if (need) {
-            ActivityCompat.requestPermissions(this, perms, REQ_MEDIA);
-        }
+            boolean need = false;
+            for (String p : perms) {
+                if (ContextCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED) {
+                    need = true;
+                    break;
+                }
+            }
+            if (need) {
+                ActivityCompat.requestPermissions(this, perms, REQ_MEDIA);
+            }
+        } catch (Throwable ignored) {}
     }
 
     private boolean hasRecordAudioPermission() {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            == PackageManager.PERMISSION_GRANTED;
+        try {
+            return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == REQ_MEDIA && hasRecordAudioPermission()) {
+        // Only start foreground service when actually inside an active call (never on launch!)
+        if (requestCode == REQ_MEDIA && isInActiveCall && hasRecordAudioPermission()) {
             startKeepAliveService();
         }
     }
 
     private void startKeepAliveService() {
-        if (!hasRecordAudioPermission()) return;
+        if (!isInActiveCall || !hasRecordAudioPermission()) return;
         try {
             Intent svc = new Intent(this, MessengerKeepAliveService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -509,24 +554,32 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
-        sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
-        CookieManager.getInstance().flush();
+        try {
+            if (sessionManager != null) sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
         super.onPause();
     }
 
     @Override
     protected void onStop() {
-        sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
-        CookieManager.getInstance().flush();
+        try {
+            if (sessionManager != null) sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
         super.onStop();
     }
 
     @Override
     protected void onDestroy() {
-        sessionManager.stopPeriodicFlush();
-        sessionManager.unregisterNetworkListener();
-        sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
-        CookieManager.getInstance().flush();
+        try {
+            if (sessionManager != null) {
+                sessionManager.stopPeriodicFlush();
+                sessionManager.unregisterNetworkListener();
+                sessionManager.recordUrlAndFlush(webView != null ? webView.getUrl() : null);
+            }
+            CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
         executor.shutdownNow();
         super.onDestroy();
     }
