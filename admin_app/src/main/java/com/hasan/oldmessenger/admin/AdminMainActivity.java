@@ -370,7 +370,9 @@ public class AdminMainActivity extends AppCompatActivity {
                 for (int i = 0; i < queue.length(); i++) {
                     JSONObject op = queue.getJSONObject(i);
                     try {
-                        sendRequest(op.getString("method"), op.getString("url"), op.optString("body", null), token);
+                        String opMethod = op.getString("method");
+                        if ("PATCH".equalsIgnoreCase(opMethod)) opMethod = "POST";
+                        sendRequest(opMethod, op.getString("url"), op.optString("body", null), token);
                     } catch (Exception opErr) {
                         remaining.put(op);
                     }
@@ -403,11 +405,19 @@ public class AdminMainActivity extends AppCompatActivity {
                 applyServerDeviceList(resp);
                 handler.post(() -> Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
+                String msg = e.getMessage() == null ? "" : e.getMessage();
                 isOffline = true;
                 enqueueOfflineOp(method, url, jsonBody);
+                final boolean needsAuth = msg.contains("HTTP 401");
                 handler.post(() -> {
                     renderDevices();
-                    Toast.makeText(this, "Saved offline · Will sync when online", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(
+                        this,
+                        needsAuth
+                            ? "Live session expired — Tap status bar to reconnect sync"
+                            : "Saved offline · Will sync when online",
+                        Toast.LENGTH_LONG
+                    ).show();
                 });
             }
         });
@@ -646,7 +656,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 if (isPending) {
                     runAdminMutation("POST", getSyncApiUrl() + "/" + d.id + "/approve", "{}", d.name + " approved Always ON");
                 } else {
-                    runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " turned Always ON");
+                    runAdminMutation("POST", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " turned Always ON");
                 }
             }));
             row.addView(makeBtn("OFF", "blocked".equals(d.status) ? "#9A3412" : "#EA580C", v -> {
@@ -656,7 +666,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
+                runAdminMutation("POST", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             }));
             row.addView(makeBtn("Time", "#0284C7", v -> showDeviceControlDialog(d)));
             row.addView(makeBtn("Delete", "#DC2626", v -> confirmDeleteDevice(d)));
@@ -738,7 +748,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = totalMins * 60L;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"set_duration\",\"minutes\":" + totalMins + "}", "Timer set: " + days + "d " + hours + "h " + mins + "m");
+                runAdminMutation("POST", getSyncApiUrl() + "/" + d.id, "{\"action\":\"set_duration\",\"minutes\":" + totalMins + "}", "Timer set: " + days + "d " + hours + "h " + mins + "m");
             })
             .setNeutralButton("Always ON", (dialog, which) -> {
                 if (!ensureLoggedIn()) return;
@@ -747,7 +757,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " Always ON");
+                runAdminMutation("POST", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_on\"}", d.name + " Always ON");
             })
             .setNegativeButton("Turn OFF", (dialog, which) -> {
                 if (!ensureLoggedIn()) return;
@@ -756,7 +766,7 @@ public class AdminMainActivity extends AppCompatActivity {
                 d.remainingSeconds = 0;
                 saveCachedDevices();
                 renderDevices();
-                runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
+                runAdminMutation("POST", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             })
             .show();
     }
