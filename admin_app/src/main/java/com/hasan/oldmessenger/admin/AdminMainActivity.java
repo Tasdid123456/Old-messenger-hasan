@@ -49,6 +49,7 @@ public class AdminMainActivity extends AppCompatActivity {
 
     private static final String PREF_AUTH = "hasan_old_msg_admin_auth";
     private static final String KEY_TOKEN = "session_token";
+    private static final String KEY_UNLOCKED_FOREVER = "admin_unlocked_forever";
     private static final String KEY_CACHED_DEVICES = "cached_devices_json";
     private static final String KEY_PENDING_OPS = "pending_offline_ops_json";
     private static final String KEY_DELETED_IDS = "deleted_device_ids_json";
@@ -115,6 +116,7 @@ public class AdminMainActivity extends AppCompatActivity {
 
         SharedPreferences prefs = getSharedPreferences(PREF_AUTH, MODE_PRIVATE);
         sessionToken = prefs.getString(KEY_TOKEN, null);
+        boolean unlockedForever = prefs.getBoolean(KEY_UNLOCKED_FOREVER, false);
 
         loadCachedDevices();
         renderDevices();
@@ -162,28 +164,31 @@ public class AdminMainActivity extends AppCompatActivity {
             runAdminMutation("POST", getSyncApiUrl() + "/bulk", "{\"mode\":\"all_time_off\"}", "All phones turned OFF");
         });
 
-        btnLogout.setOnClickListener(v -> logoutAdmin());
+        btnLogout.setOnClickListener(v -> confirmLogoutAdmin());
         tvAdminStatus.setOnClickListener(v -> showServerUrlDialog());
 
         startTitleAnimation();
         startTimerLoop();
 
-        if (sessionToken == null || sessionToken.isEmpty()) {
+        if (!unlockedForever && (sessionToken == null || sessionToken.isEmpty())) {
             showPasswordDialog("Sign In (Default: hasan997)");
         } else {
-            syncPendingAndFetch();
-        }
-    }
-
-    @Override
-    protected void onResume() {
-        super.onResume();
-        if (sessionToken != null && !sessionToken.isEmpty() && !LOCAL_OFFLINE_TOKEN.equals(sessionToken)) {
+            if (sessionToken == null || sessionToken.isEmpty()) {
+                sessionToken = LOCAL_OFFLINE_TOKEN;
+                prefs.edit().putString(KEY_TOKEN, LOCAL_OFFLINE_TOKEN).putBoolean(KEY_UNLOCKED_FOREVER, true).commit();
+            }
             syncPendingAndFetch();
         }
     }
 
     private boolean ensureLoggedIn() {
+        boolean unlockedForever = getSharedPreferences(PREF_AUTH, MODE_PRIVATE).getBoolean(KEY_UNLOCKED_FOREVER, false);
+        if (unlockedForever) {
+            if (sessionToken == null || sessionToken.isEmpty()) {
+                sessionToken = LOCAL_OFFLINE_TOKEN;
+            }
+            return true;
+        }
         if (sessionToken == null || sessionToken.isEmpty()) {
             showPasswordDialog("Sign In (Default: hasan997)");
             return false;
@@ -244,11 +249,14 @@ public class AdminMainActivity extends AppCompatActivity {
                 String tok = obj.optString("token", "");
                 if (!tok.isEmpty()) {
                     sessionToken = tok;
-                    getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, tok).commit();
+                    getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
+                        .putString(KEY_TOKEN, tok)
+                        .putBoolean(KEY_UNLOCKED_FOREVER, true)
+                        .commit();
                     isOffline = false;
                     lastErrorWasProxy = false;
                     handler.post(() -> {
-                        Toast.makeText(this, "Admin connected (Live Sync)", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Unlocked forever · Live Sync active", Toast.LENGTH_SHORT).show();
                         syncPendingAndFetch();
                     });
                 } else {
@@ -261,17 +269,22 @@ public class AdminMainActivity extends AppCompatActivity {
                     return;
                 }
                 lastErrorWasProxy = msg.contains("PROXY_REDIRECT");
+                // Server returned 302 cookie-check proxy redirect or is offline/unreachable:
+                // verify default passcode locally so Admin is never locked out.
                 if (matchesLocalDefaultPasscode(password)) {
                     sessionToken = LOCAL_OFFLINE_TOKEN;
-                    getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_TOKEN, LOCAL_OFFLINE_TOKEN).commit();
+                    getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
+                        .putString(KEY_TOKEN, LOCAL_OFFLINE_TOKEN)
+                        .putBoolean(KEY_UNLOCKED_FOREVER, true)
+                        .commit();
                     isOffline = true;
                     handler.post(() -> {
                         renderDevices();
                         Toast.makeText(
                             this,
                             lastErrorWasProxy
-                                ? "Proxy 302 blocked live sync · Tap status bar to set Published URL"
-                                : "Unlocked in Offline Mode",
+                                ? "Unlocked forever · Tap status bar to set Published URL"
+                                : "Unlocked forever in Offline Mode",
                             Toast.LENGTH_LONG
                         ).show();
                     });
@@ -305,11 +318,9 @@ public class AdminMainActivity extends AppCompatActivity {
                 }
                 getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
                     .putString(KEY_CUSTOM_SERVER_ORIGIN, raw)
-                    .remove(KEY_TOKEN)
                     .commit();
-                sessionToken = null;
                 lastErrorWasProxy = false;
-                showPasswordDialog("Sign In on New Server (hasan997)");
+                syncPendingAndFetch();
             })
             .setNeutralButton("Reset", (dialog, which) -> {
                 getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
@@ -321,10 +332,22 @@ public class AdminMainActivity extends AppCompatActivity {
             .show();
     }
 
+    private void confirmLogoutAdmin() {
+        new AlertDialog.Builder(this)
+            .setTitle("Lock Admin App?")
+            .setMessage("Your saved phone list and all approved phones will remain safe and unlocked.")
+            .setPositiveButton("Lock", (dialog, which) -> logoutAdmin())
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
     private void logoutAdmin() {
         final String tok = sessionToken;
         sessionToken = null;
-        getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().remove(KEY_TOKEN).commit();
+        getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit()
+            .remove(KEY_TOKEN)
+            .putBoolean(KEY_UNLOCKED_FOREVER, false)
+            .commit();
         if (tok != null && !LOCAL_OFFLINE_TOKEN.equals(tok)) {
             executor.execute(() -> {
                 try {
@@ -339,11 +362,6 @@ public class AdminMainActivity extends AppCompatActivity {
         final String token = sessionToken;
         if (token == null || token.isEmpty()) return;
         executor.execute(() -> {
-            if (LOCAL_OFFLINE_TOKEN.equals(token)) {
-                isOffline = true;
-                handler.post(this::renderDevices);
-                return;
-            }
             try {
                 SharedPreferences prefs = getSharedPreferences(PREF_AUTH, MODE_PRIVATE);
                 String rawQueue = prefs.getString(KEY_PENDING_OPS, "[]");
@@ -352,16 +370,15 @@ public class AdminMainActivity extends AppCompatActivity {
                 for (int i = 0; i < queue.length(); i++) {
                     JSONObject op = queue.getJSONObject(i);
                     try {
-                        String opBody = op.has("body") && !op.isNull("body") ? op.getString("body") : null;
-                        sendRequest(op.getString("method"), op.getString("url"), opBody, token);
+                        sendRequest(op.getString("method"), op.getString("url"), op.optString("body", null), token);
                     } catch (Exception opErr) {
                         remaining.put(op);
                     }
                 }
                 if (remaining.length() == 0) {
-                    prefs.edit().remove(KEY_PENDING_OPS).apply();
+                    prefs.edit().remove(KEY_PENDING_OPS).commit();
                 } else {
-                    prefs.edit().putString(KEY_PENDING_OPS, remaining.toString()).apply();
+                    prefs.edit().putString(KEY_PENDING_OPS, remaining.toString()).commit();
                 }
                 String resp = sendRequest("GET", getSyncApiUrl(), null, token);
                 isOffline = false;
@@ -369,14 +386,6 @@ public class AdminMainActivity extends AppCompatActivity {
                 applyServerDeviceList(resp);
             } catch (Exception e) {
                 String msg = e.getMessage() == null ? "" : e.getMessage();
-                if (msg.contains("HTTP 401")) {
-                    handler.post(() -> {
-                        sessionToken = null;
-                        getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().remove(KEY_TOKEN).commit();
-                        showPasswordDialog("Session Expired — Sign In Again");
-                    });
-                    return;
-                }
                 lastErrorWasProxy = msg.contains("PROXY_REDIRECT");
                 isOffline = true;
                 handler.post(this::renderDevices);
@@ -388,27 +397,10 @@ public class AdminMainActivity extends AppCompatActivity {
         final String token = sessionToken;
         if (token == null || token.isEmpty()) return;
         executor.execute(() -> {
-            if (LOCAL_OFFLINE_TOKEN.equals(token)) {
-                isOffline = true;
-                enqueueOfflineOp(method, url, jsonBody);
-                handler.post(() -> {
-                    renderDevices();
-                    Toast.makeText(this, "Offline Mode · Queued for Live Sync", Toast.LENGTH_SHORT).show();
-                });
-                return;
-            }
             try {
                 String resp = sendRequest(method, url, jsonBody, token);
                 isOffline = false;
-                lastErrorWasProxy = false;
-                if (!"DELETE".equalsIgnoreCase(method)) {
-                    try {
-                        applyServerDeviceList(resp);
-                    } catch (Exception ignored) {
-                        String fresh = sendRequest("GET", getSyncApiUrl(), null, token);
-                        applyServerDeviceList(fresh);
-                    }
-                }
+                applyServerDeviceList(resp);
                 handler.post(() -> Toast.makeText(this, successMsg, Toast.LENGTH_SHORT).show());
             } catch (Exception e) {
                 isOffline = true;
@@ -425,12 +417,12 @@ public class AdminMainActivity extends AppCompatActivity {
         JSONObject root = new JSONObject(jsonResp);
         JSONArray arr = root.getJSONArray("devices");
         Set<String> deleted = loadDeletedIds();
-        final List<DeviceRecord> next = new ArrayList<>();
+        final List<DeviceRecord> serverList = new ArrayList<>();
         for (int i = 0; i < arr.length(); i++) {
             JSONObject obj = arr.getJSONObject(i);
             String id = obj.getString("id");
             if (deleted.contains(id)) continue;
-            next.add(new DeviceRecord(
+            serverList.add(new DeviceRecord(
                 id,
                 obj.optString("deviceName", id),
                 obj.optString("androidVersion", "Android"),
@@ -440,9 +432,33 @@ public class AdminMainActivity extends AppCompatActivity {
                 obj.optInt("assignedMinutes", 0)
             ));
         }
+        // Smart merge: NEVER drop locally saved or permanently approved phones when server resets or lags!
         handler.post(() -> {
+            java.util.LinkedHashMap<String, DeviceRecord> merged = new java.util.LinkedHashMap<>();
+            java.util.Map<String, DeviceRecord> localMap = new java.util.HashMap<>();
+            for (DeviceRecord local : devices) {
+                if (!deleted.contains(local.id)) {
+                    localMap.put(local.id, local);
+                }
+            }
+            for (DeviceRecord srv : serverList) {
+                DeviceRecord local = localMap.remove(srv.id);
+                if (local != null && "pending".equals(srv.status)
+                    && ("active".equals(local.status) || "blocked".equals(local.status))) {
+                    // Keep Admin's saved decision instead of reverting to stale server "pending"
+                    srv.status = local.status;
+                    srv.mode = local.mode;
+                    srv.remainingSeconds = local.remainingSeconds;
+                    srv.assignedMinutes = local.assignedMinutes;
+                }
+                merged.put(srv.id, srv);
+            }
+            // Keep any cached/approved local devices missing from server response
+            for (DeviceRecord remainingLocal : localMap.values()) {
+                merged.put(remainingLocal.id, remainingLocal);
+            }
             devices.clear();
-            devices.addAll(next);
+            devices.addAll(merged.values());
             saveCachedDevices();
             renderDevices();
         });
@@ -457,7 +473,7 @@ public class AdminMainActivity extends AppCompatActivity {
             op.put("url", url);
             if (body != null) op.put("body", body);
             queue.put(op);
-            prefs.edit().putString(KEY_PENDING_OPS, queue.toString()).apply();
+            prefs.edit().putString(KEY_PENDING_OPS, queue.toString()).commit();
         } catch (Exception ignored) {}
     }
 
@@ -475,7 +491,8 @@ public class AdminMainActivity extends AppCompatActivity {
                 o.put("assignedMinutes", d.assignedMinutes);
                 arr.put(o);
             }
-            getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_CACHED_DEVICES, arr.toString()).apply();
+            // Use commit() so approved phones persist immediately even if app closes right away
+            getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_CACHED_DEVICES, arr.toString()).commit();
         } catch (Exception ignored) {}
     }
 
@@ -483,14 +500,11 @@ public class AdminMainActivity extends AppCompatActivity {
         try {
             String raw = getSharedPreferences(PREF_AUTH, MODE_PRIVATE).getString(KEY_CACHED_DEVICES, "[]");
             JSONArray arr = new JSONArray(raw);
-            Set<String> deleted = loadDeletedIds();
             devices.clear();
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
-                String id = o.getString("id");
-                if (deleted.contains(id)) continue;
                 devices.add(new DeviceRecord(
-                    id,
+                    o.getString("id"),
                     o.optString("deviceName", "Phone"),
                     o.optString("androidVersion", "Android"),
                     o.optString("status", "pending"),
@@ -509,35 +523,6 @@ public class AdminMainActivity extends AppCompatActivity {
             for (int i = 0; i < arr.length(); i++) out.add(arr.getString(i));
         } catch (Exception ignored) {}
         return out;
-    }
-
-    private void saveDeletedIds(Set<String> ids) {
-        try {
-            JSONArray arr = new JSONArray(ids);
-            getSharedPreferences(PREF_AUTH, MODE_PRIVATE).edit().putString(KEY_DELETED_IDS, arr.toString()).apply();
-        } catch (Exception ignored) {}
-    }
-
-    private void confirmDeleteDevice(final DeviceRecord d) {
-        if (!ensureLoggedIn()) return;
-        new AlertDialog.Builder(this)
-            .setTitle("Delete Phone")
-            .setMessage(d.name + " [" + d.id + "] লিস্ট থেকে ডিলিট করতে চান?")
-            .setPositiveButton("Delete", (dialog, which) -> deleteDevice(d))
-            .setNegativeButton("Cancel", null)
-            .show();
-    }
-
-    private void deleteDevice(final DeviceRecord d) {
-        Set<String> deleted = loadDeletedIds();
-        deleted.add(d.id);
-        saveDeletedIds(deleted);
-
-        devices.remove(d);
-        saveCachedDevices();
-        renderDevices();
-
-        runAdminMutation("DELETE", getSyncApiUrl() + "/" + d.id, null, d.name + " deleted");
     }
 
     private String sendRequest(String method, String urlStr, String body, String token) throws Exception {
@@ -641,7 +626,6 @@ public class AdminMainActivity extends AppCompatActivity {
                 renderDevices();
                 runAdminMutation("PATCH", getSyncApiUrl() + "/" + d.id, "{\"action\":\"all_time_off\"}", d.name + " turned OFF");
             }));
-            row.addView(makeBtn("Delete", "#7F1D1D", v -> confirmDeleteDevice(d)));
 
             card.addView(title);
             card.addView(meta);
@@ -760,13 +744,18 @@ public class AdminMainActivity extends AppCompatActivity {
             @Override
             public void run() {
                 boolean changed = false;
+                boolean expiredChanged = false;
                 for (DeviceRecord d : devices) {
                     if ("active".equals(d.status) && "timed".equals(d.mode) && d.remainingSeconds > 0) {
                         d.remainingSeconds--;
-                        if (d.remainingSeconds == 0) d.status = "expired";
+                        if (d.remainingSeconds == 0) {
+                            d.status = "expired";
+                            expiredChanged = true;
+                        }
                         changed = true;
                     }
                 }
+                if (expiredChanged) saveCachedDevices();
                 if (changed) renderDevices();
                 handler.postDelayed(this, 1000L);
             }
